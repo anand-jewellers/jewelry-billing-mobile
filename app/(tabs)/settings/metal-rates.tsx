@@ -1,3 +1,5 @@
+// app\(tabs)\settings\metal-rates.tsx
+
 import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, FlatList } from 'react-native';
 import { useFocusEffect } from 'expo-router';

@@ -243,6 +243,13 @@ export default function InvoiceDetailScreen() {
   const prepaidSum = prepaidRows.reduce((t, s) => t + s.amount, 0);
   const payoutToCustomer = Math.max(0, Math.round((prepaidSum - netPayable) * 100) / 100);
 
+  // Money actually received at billing (excludes advance / chit fund / credit)
+  const paidNowSum = paidNowRows.reduce((t, s) => t + s.amount, 0);
+  // Only fall back to paid_amount for old invoices that have no payment splits at all
+  const receivedAmount = splits.length > 0 ? paidNowSum : paidTotal;
+  // Show "Total Received" only when money was actually received in this transaction
+  const hasReceivedMoney = receivedAmount > 0.01;
+
   return (
     <View style={styles.screen}>
       <View style={styles.topBar}>
@@ -382,7 +389,10 @@ export default function InvoiceDetailScreen() {
           ))}
 
           <View style={styles.dividerThin} />
-          <Row label="Total Received" value={invoice.paid_amount} bold />
+          {/* Shown only when money was actually received now */}
+          {hasReceivedMoney && (
+            <Row label="Total Received" value={receivedAmount} bold />
+          )}
           {payoutToCustomer > 0.01 ? (
             <Row label="Pay to Customer" value={payoutToCustomer} bold negative />
           ) : balanceDue > 0.01 ? (

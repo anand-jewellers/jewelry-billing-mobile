@@ -1,10 +1,19 @@
-// app\(tabs)\settings\gold-rates.tsx  (use your existing file name)
+// app\(tabs)\settings\gold-rates.tsx
 import { useCallback, useState } from 'react';
-import { View, Text, FlatList, ActivityIndicator, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  FlatList,
+  ActivityIndicator,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+} from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Card, Button, Input } from '../../../src/components/ui';
 import { FormSheet, SelectField } from '../../../src/components/master';
 import { ManageListItem } from '../../../src/components/master/ManageListItem';
+import LiveRateViewer, { type LiveSite } from '../../../src/components/LiveRateViewer';
 import { colors, spacing } from '../../../src/theme';
 import {
   listMetals,
@@ -15,6 +24,15 @@ import {
 } from '../../../src/lib/api/settings';
 import { useStaff } from '../../../src/context/StaffContext';
 import type { Metal, Purity, CurrentMetalRate } from '../../../src/types/settings';
+
+const LIVE_SITES: LiveSite[] = [
+  { key: 'mjdta', label: 'MJDTA LIVE', url: 'https://thejewellersassociation.org/' },
+  { key: 'chennai', label: 'CHENNAI LIVE', url: 'https://www.livechennai.com/gold_silverrate.asp' },
+  { key: 'grt', label: 'GRT LIVE', url: 'https://www.grtjewels.com/grtlive/' },
+  { key: 'ibja', label: 'IBJA LIVE', url: 'https://www.ibjarates.com/' },
+  { key: 'khazanchi', label: 'KHAZANCHI LIVE', url: 'http://www.kjpl.in/' },
+  { key: 'goodreturns', label: 'GOODRETURNS LIVE', url: 'https://www.goodreturns.in/gold-rates/chennai.html' },
+];
 
 export default function GoldRatesScreen() {
   const { currentStaff } = useStaff();
@@ -30,6 +48,9 @@ export default function GoldRatesScreen() {
   const [metalId, setMetalId] = useState<string | null>(null);
   const [purityId, setPurityId] = useState<string | null>(null);
   const [rate, setRate] = useState('');
+
+  // Live rate website viewer
+  const [liveSite, setLiveSite] = useState<LiveSite | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -139,6 +160,24 @@ export default function GoldRatesScreen() {
 
       <View style={styles.addButton}>
         <Button label="Add / Update Rate" onPress={openAdd} />
+
+        {/* Live rate websites */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.liveRow}
+          style={styles.liveScroll}
+        >
+          {LIVE_SITES.map((s) => (
+            <Pressable
+              key={s.key}
+              style={({ pressed }) => [styles.liveBtn, pressed && { opacity: 0.7 }]}
+              onPress={() => setLiveSite(s)}
+            >
+              <Text style={styles.liveBtnText} numberOfLines={1}>{s.label}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
       </View>
 
       <FormSheet
@@ -169,6 +208,9 @@ export default function GoldRatesScreen() {
         />
         <Input label="Rate per gram (₹)" value={rate} onChangeText={setRate} keyboardType="decimal-pad" placeholder="e.g. 7250" />
       </FormSheet>
+
+      {/* Full-screen live rate viewer */}
+      <LiveRateViewer site={liveSite} onClose={() => setLiveSite(null)} />
     </View>
   );
 }
@@ -179,4 +221,23 @@ const styles = StyleSheet.create({
   sheetError: { fontSize: 13, color: colors.error, marginBottom: spacing.sm },
   emptyText: { fontSize: 13, color: colors.textMuted, textAlign: 'center', padding: spacing.lg },
   addButton: { padding: spacing.lg },
+  liveGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  liveScroll: { marginTop: spacing.md },
+  liveRow: { gap: spacing.sm, paddingRight: spacing.sm },
+  liveBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveBtnText: { fontSize: 11, fontWeight: '700', color: colors.primary },
+
 });

@@ -327,6 +327,7 @@ export async function getProducts() {
   product_images(storage_path, is_primary),
   product_diamonds(size)
 `)
+      .is('deleted_at', null) // soft-deleted products never show in lists or stock totals
       .order('created_at', { ascending: false })
       .range(from, from + PAGE_SIZE - 1);
 
@@ -350,6 +351,20 @@ export async function getProducts() {
   console.log('Total products fetched:', allProducts.length);
 
   return allProducts;
+}
+
+
+// Admin-only bulk SOFT delete (sets products.deleted_at).
+// The delete_products_rpc function checks the admin role on the server and
+// skips sold products. Returns how many products were actually deleted.
+export async function deleteProducts(productIds: string[], staffId: string): Promise<number> {
+  if (!productIds.length) return 0;
+  const { data, error } = await supabase.rpc('delete_products_rpc', {
+    p_staff_id: staffId,
+    p_product_ids: productIds,
+  });
+  if (error) throw error;
+  return (data as number) ?? 0;
 }
 
 
@@ -454,6 +469,7 @@ export async function getProductByBarcode(barcode: string) {
     `)
     .eq('barcode', barcode)
     .eq('status', 'active')
+    .is('deleted_at', null) // a soft-deleted product can no longer be scanned onto a bill
     .maybeSingle();
   if (error) throw error;
   return data;

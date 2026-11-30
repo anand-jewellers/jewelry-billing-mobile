@@ -34,7 +34,7 @@ import {
   Weight as WeightIcon,
 } from 'lucide-react-native';
 import { colors, spacing } from '../../../src/theme';
-import { getProducts, getProductById } from '../../../src/lib/products';
+import { getProducts, getProductById, deleteProducts } from '../../../src/lib/products';
 import { printHtml } from '../../../src/lib/invoicePdf';
 import { buildLabelsHtml } from '../../../src/lib/barcodeLabelHtml';
 import { LabelData, productToLabelData } from '../../../src/lib/labelLayout';
@@ -46,7 +46,7 @@ import {
 } from '../../../src/lib/whatsappShare';
 
 const PAGE_SIZE = 15;
-const BULK_GAP = 30;
+const BULK_GAP = 12; // gap between the Print / Share / Delete buttons
 // Filter card height as a share of the screen height (fixed, never changes with content)
 const FILTER_PANEL_HEIGHT_RATIO = 0.45;
 
@@ -84,8 +84,10 @@ function ProductListScreenInner() {
   const { height: screenHeight } = useWindowDimensions();
 
   // Component-level access (admin / manager get everything via hasAccess)
-  const { hasAccess } = useStaff();
+  const { hasAccess, currentStaff } = useStaff();
   const canAdd = hasAccess('products.add');
+  // Only a real admin can delete products (the server checks this again).
+  const isAdmin = currentStaff?.role === 'admin';
 
   // Exact, equal width for the Print and Share buttons:
   // (screen width - left/right padding - gap between buttons) / 2
@@ -120,8 +122,9 @@ function ProductListScreenInner() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkSharing, setBulkSharing] = useState(false);
   const [bulkPrinting, setBulkPrinting] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
-  const bulkBusy = bulkSharing || bulkPrinting;
+  const bulkBusy = bulkSharing || bulkPrinting || bulkDeleting;
 
   async function load() {
     try {
@@ -439,6 +442,54 @@ function ProductListScreenInner() {
     }
   }
 
+  // Admin only. Soft delete: the products are hidden from every list, but the
+  // rows stay in the database. Sold products are skipped (they belong to invoices).
+  function handleDeleteSelected() {
+    if (!isAdmin || !currentStaff || selectedIds.size === 0) return;
+
+    const selected = products.filter((p) => selectedIds.has(p.id));
+    const deletable = selected.filter((p) => p.status !== 'sold');
+    const soldCount = selected.length - deletable.length;
+
+    if (!deletable.length) {
+      Alert.alert('Cannot delete', 'Sold products are linked to invoices and cannot be deleted.');
+      return;
+    }
+
+    const n = deletable.length;
+    Alert.alert(
+      `Delete ${n} product${n > 1 ? 's' : ''}?`,
+      'The selected products will be removed from your stock list.' +
+        (soldCount > 0
+          ? `\n\n${soldCount} sold product${soldCount > 1 ? 's' : ''} will be skipped (linked to invoices).`
+          : ''),
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setBulkDeleting(true);
+            try {
+              await deleteProducts(
+                deletable.map((p) => p.id),
+                currentStaff.id
+              );
+              setSelectionMode(false);
+              setSelectedIds(new Set());
+              setCurrentPage(1);
+              await load();
+            } catch (e: any) {
+              Alert.alert('Could not delete', e?.message ?? 'Unknown error');
+            } finally {
+              setBulkDeleting(false);
+            }
+          },
+        },
+      ]
+    );
+  }
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -564,22 +615,20 @@ function ProductListScreenInner() {
             keyboardShouldPersistTaps="handled"
             nestedScrollEnabled
           >
+            {/* Category */}
             {categoryOptions.length > 0 && (
               <>
-                <Text style={styles.filterGroupLabel}>Status</Text>
+                <Text style={styles.filterGroupLabel}>Category</Text>
                 <View style={styles.filterWrap}>
-                  {([
-                    { key: 'available', label: 'Available' },
-                    { key: 'sold', label: 'Sold' },
-                  ] as const).map(({ key, label }) => {
-                    const active = selectedStatus === key;
+                  {categoryOptions.map((name) => {
+                    const active = selectedCategory === name;
                     return (
                       <Pressable
-                        key={key}
+                        key={name}
                         style={[styles.chip, active && styles.chipActive]}
-                        onPress={() => handleSelectStatus(key)}
+                        onPress={() => handleSelectCategory(name)}
                       >
-                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{name}</Text>
                       </Pressable>
                     );
                   })}
@@ -647,6 +696,25 @@ function ProductListScreenInner() {
                 </View>
               </>
             )}
+
+            <Text style={styles.filterGroupLabel}>Status</Text>
+            <View style={styles.filterWrap}>
+              {([
+                { key: 'available', label: 'Available' },
+                { key: 'sold', label: 'Sold' },
+              ] as const).map(({ key, label }) => {
+                const active = selectedStatus === key;
+                return (
+                  <Pressable
+                    key={key}
+                    style={[styles.chip, active && styles.chipActive]}
+                    onPress={() => handleSelectStatus(key)}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
 
             <Text style={styles.filterGroupLabel}>Net Weight (g)</Text>
             <View style={styles.weightRangeRow}>
@@ -855,7 +923,7 @@ function ProductListScreenInner() {
         }
       />
 
-      {/* Action Footer: Bulk Print/Share or Floating "+ Add Product" Button */}
+      {/* Action Footer: Bulk Print/Share/Delete or Floating "+ Add Product" Button */}
       {selectionMode ? (
         <View style={styles.bulkActionContainer}>
           <Pressable
@@ -895,6 +963,28 @@ function ProductListScreenInner() {
               </>
             )}
           </Pressable>
+
+          {/* Admin only */}
+          {isAdmin && (
+            <Pressable
+              style={[
+                styles.bulkBtn,
+                styles.deleteSelectedBtn,
+                (selectedIds.size === 0 || bulkBusy) && styles.bulkBtnDisabled,
+              ]}
+              onPress={handleDeleteSelected}
+              disabled={selectedIds.size === 0 || bulkBusy}
+            >
+              {bulkDeleting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <>
+                  <Ionicons name="trash-outline" size={20} color="#fff" />
+                  <Text style={styles.bulkBtnText}>Delete</Text>
+                </>
+              )}
+            </Pressable>
+          )}
         </View>
       ) : (
         <ComponentGuard pageKey="products.add">
@@ -1022,7 +1112,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 18,
+    gap: 8,
     borderRadius: 16,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
@@ -1031,6 +1121,7 @@ const styles = StyleSheet.create({
   },
   shareSelectedBtn: { backgroundColor: '#25D366', shadowColor: '#25D366' },
   printSelectedBtn: { backgroundColor: '#1E3A8A', shadowColor: '#1E3A8A' },
+  deleteSelectedBtn: { backgroundColor: '#C5221F', shadowColor: '#C5221F' },
   bulkBtnDisabled: { opacity: 0.5 },
   bulkBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
   goToPageRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 14 },
