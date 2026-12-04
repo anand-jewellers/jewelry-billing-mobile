@@ -9,6 +9,7 @@ import type { InvoiceDetail } from '../types/invoices';
 import { getCompanySettings } from './api/settings';
 import { formatDisplayDate } from './dateUtils';
 import { cacheDirectory, moveAsync } from 'expo-file-system/legacy';
+import { pdfSizeFromHtml } from './invoicePdf';
 // import type { ShareableProduct } from '...'; // <- keep your existing import for ShareableProduct
 
 // react-native-share is a native module: it does not exist in Expo Go.
@@ -1247,7 +1248,8 @@ export function appendToHtml(html: string, block: string): string {
  * NATIVE ONLY (expo-print does not produce a file on web).
  */
 export async function createInvoicePdfFile(html: string, invoiceNumber: string): Promise<string> {
-  const { uri } = await Print.printToFileAsync({ html, width: 595, height: 842 });
+  const { width, height } = pdfSizeFromHtml(html);
+  const { uri } = await Print.printToFileAsync({ html, width, height });
   const safeName = invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
   const dest = `${FileSystem.cacheDirectory}${safeName}.pdf`;
   await FileSystem.deleteAsync(dest, { idempotent: true });
@@ -1291,6 +1293,8 @@ export function preloadHtml2PdfWeb(): void {
 
 export async function createInvoicePdfBlobWeb(html: string): Promise<Blob> {
   const html2pdf = await loadHtml2Pdf();
+  const { width: ptW, height: ptH } = pdfSizeFromHtml(html);
+  const pxW = Math.round((ptW * 96) / 72); // A4 = 794, A5 landscape = 794, A5 portrait = 560 
 
   // Split the full HTML document so its <style> blocks and <body> content survive
   // being placed inside a <div>. `body`/`html` selectors are re-pointed to our root.
@@ -1304,10 +1308,11 @@ export async function createInvoicePdfBlobWeb(html: string): Promise<Blob> {
   // un-positioned child. (html2pdf clones the element, so an off-screen
   // position on the element itself would produce a blank page.)
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;overflow:visible;pointer-events:none;';
+  root.style.cssText = `width:${pxW}px;background:#fff;${parsed.body.getAttribute('style') || ''}`;
 
   const root = document.createElement('div');
   root.className = 'pdf-root';
+  if (parsed.body.className) root.classList.add(...parsed.body.className.split(/\s+/).filter(Boolean));
   root.style.cssText = `width:794px;background:#fff;${parsed.body.getAttribute('style') || ''}`;
   root.innerHTML = `<style>${css}</style>${parsed.body.innerHTML}`;
 
@@ -1341,13 +1346,13 @@ export async function createInvoicePdfBlobWeb(html: string): Promise<Blob> {
           scale: 2,
           useCORS: true,
           backgroundColor: '#ffffff',
-          windowWidth: 794,
+          windowWidth: pxW,
           x: 0,
           y: 0,
           scrollX: 0,
           scrollY: 0,
         },
-        jsPDF: { unit: 'pt', format: 'a4', orientation: 'portrait' },
+        jsPDF: { unit: 'pt', format: [ptW, ptH], orientation: ptW > ptH ? 'landscape' : 'portrait' },
         pagebreak: { mode: ['css', 'legacy'] },
       })
       .from(root)

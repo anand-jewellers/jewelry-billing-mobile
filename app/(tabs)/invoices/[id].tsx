@@ -106,6 +106,8 @@ export default function InvoiceDetailScreen() {
             show_value_added_charges: invoiceSettings.show_value_added_charges,
             invoice_footer: invoiceSettings.invoice_footer,
             terms_and_conditions: invoiceSettings.terms_and_conditions,
+            print_size: invoiceSettings.print_size ?? 'A4',
+            a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
           });
         }
       })

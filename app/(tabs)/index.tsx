@@ -314,14 +314,8 @@ function DashboardScreenInner() {
 
   // ---- Quick actions ----
 
-  // Opens the new invoice screen and tells it to launch the barcode scanner
-  // immediately. `ts` makes the params unique on every tap so the invoice
-  // screen reacts even if it is already mounted.
-  const openScanner = () =>
-    router.push({
-      pathname: ROUTE_NEW_INVOICE,
-      params: { scan: '1', ts: String(Date.now()) },
-    } as never);
+  // Opens the new invoice page only. The cashier picks "Scan to add" or "Add Manually" there.
+  const openNewInvoice = () => router.push(ROUTE_NEW_INVOICE as never);
 
   // Opens the add product screen directly.
   const openAddProduct = () => router.push(ROUTE_ADD_PRODUCT as never);
@@ -377,7 +371,7 @@ function DashboardScreenInner() {
       {/* Quick action buttons */}
       <ComponentGuard pageKey="dashboard.quick_actions">
         <View style={styles.quickRow}>
-          <QuickAction icon="barcode-outline" label="SCAN & BILL" variant="outline" onPress={openScanner} />
+          <QuickAction icon="barcode-outline" label="SCAN & BILL" variant="outline" onPress={() => go(ROUTE_NEW_INVOICE)} />
           <ComponentGuard pageKey="products.add">
             <QuickAction icon="add-circle-outline" label="ADD PRODUCT" variant="outline" onPress={openAddProduct} />
           </ComponentGuard>
@@ -465,6 +459,7 @@ function DashboardScreenInner() {
               </Card>
             </View>
           </ComponentGuard>
+
 
           {/* Right Column: Payment Breakdown */}
           <ComponentGuard pageKey="dashboard.payment_breakdown">
@@ -572,7 +567,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13,
     color: colors.textSecondary,
-    fontWeight:700,
+    fontWeight: 700,
   },
   statValueWrap: {
     width: '100%',

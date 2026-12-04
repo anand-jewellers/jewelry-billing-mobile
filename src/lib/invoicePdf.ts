@@ -59,8 +59,8 @@ const STONE_CHARGE = 'Stone Charge';
 // named "Diamond <size>" (e.g. "Diamond 0.25 ct") — see invoiceCalc.ts.
 const DIAMOND_CHARGE_PREFIX = 'Diamond';
 const isDiamondCharge = (name: unknown) => String(name ?? '').startsWith(DIAMOND_CHARGE_PREFIX);
-const DEFAULT_HSN = '7113';
 const LETTERHEAD_SPACE_PX = 110;
+const EMPTY_CELL = '-';
 
 // ===========================================================
 // Shop details
@@ -105,6 +105,13 @@ function shopAddressLine(shop: ShopDetails): string {
   return [shop.address, shop.city, shop.state, shop.pincode].filter(Boolean).join(', ');
 }
 
+// ===========================================================
+// Display config + page size
+// ===========================================================
+
+export type PrintSize = 'A4' | 'A5';
+export type A5Orientation = 'landscape' | 'portrait';
+
 interface InvoiceDisplayConfig {
   show_logo: boolean;
   show_huid: boolean;
@@ -113,6 +120,8 @@ interface InvoiceDisplayConfig {
   show_value_added_charges: boolean;
   invoice_footer: string | null;
   terms_and_conditions: string | null;
+  print_size: PrintSize;
+  a5_orientation: A5Orientation;
 }
 
 const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
@@ -123,7 +132,33 @@ const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
   show_value_added_charges: true,
   invoice_footer: null,
   terms_and_conditions: null,
+  print_size: 'A4',
+  a5_orientation: 'landscape',
 };
+
+interface PageSpec {
+  key: 'a4' | 'a5l' | 'a5p';
+  css: string;     // value for @page size
+  width: number;   // PDF points
+  height: number;
+  wMm: number;     // paper width in mm
+}
+
+export function getPageSpec(size?: PrintSize | null, orient?: A5Orientation | null): PageSpec {
+  if (size === 'A5') {
+    return orient === 'portrait'
+      ? { key: 'a5p', css: '148mm 210mm', width: 420, height: 595, wMm: 148 }
+      : { key: 'a5l', css: '210mm 148mm', width: 595, height: 420, wMm: 210 };
+  }
+  return { key: 'a4', css: 'A4', width: 595, height: 842, wMm: 210 };
+}
+
+// The HTML carries its own page size (meta tag), so any code that turns the
+// HTML into a PDF can read it back without extra parameters.
+export function pdfSizeFromHtml(html: string): { width: number; height: number } {
+  const m = /name="pdf-page-size"\s+content="(\d+)x(\d+)"/.exec(html);
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 595, height: 842 };
+}
 
 export interface PrintOptions {
   showHeaderFooter: boolean;
@@ -233,7 +268,7 @@ export function slipFigures(invoice: InvoiceDetail) {
 }
 
 // ===========================================================
-// A4 tax invoice
+// Tax invoice (A4 / A5)
 // ===========================================================
 
 const PAY_MODES = [
@@ -251,6 +286,7 @@ export function buildInvoiceHtml(
   options: PrintOptions = DEFAULT_PRINT_OPTIONS
 ): string {
   const cfg = { ...DEFAULT_INVOICE_SETTINGS, ...display };
+  const page = getPageSpec(cfg.print_size, cfg.a5_orientation);
   const showHF = options.showHeaderFooter;
   const f = slipFigures(invoice);
   const gst = isGstInvoice(invoice);
@@ -265,76 +301,67 @@ export function buildInvoiceHtml(
         lines.filter((c) => c.charge_name === STONE_CHARGE).reduce((s, c) => s + num(c.amount), 0) * qty
       );
 
-      // V.Addn as a percentage
       const vaLine = lines.find((c) => c.charge_name === VA_CHARGE);
       let vaPercent = 0;
       if (vaLine) {
         if (vaLine.calculation_type === 'percentage') {
-          vaPercent = num(vaLine.value); // the % the user entered
+          vaPercent = num(vaLine.value);
         } else {
-          // flat-amount charge: derive the % against the metal value
           const metalValue = num(item.net_weight) * qty * rate;
           vaPercent = metalValue > 0 ? ((num(vaLine.amount) * qty) / metalValue) * 100 : 0;
         }
       }
       const taxable = round2(num(item.total) - num(item.tax_amount));
 
-      const stoneWeight = round3(
-        (item as any).stone_weight != null
-          ? num((item as any).stone_weight) * qty
-          : Math.max(0, (num(item.gross_weight) - num(item.net_weight)) * qty)
-      );
-
       const huid = (item as any).huid as string | undefined;
       const huidLine = cfg.show_huid && huid ? `<div class="sub">HUID: ${esc(huid)}</div>` : '';
 
-      // Diamond size + amount, one small line per diamond row under the
-      // item description (their amounts are already inside TAXABLE AMT).
       const diamondHtml = cfg.show_value_added_charges
         ? lines
           .filter((c) => isDiamondCharge(c.charge_name) && num(c.amount) > 0)
-          .map(
-            (c) =>
-              `<div class="sub dia">${esc(c.charge_name)} : ${plain(num(c.amount) * qty)}</div>`
-          )
+          .map((c) => `<div class="sub dia">${esc(c.charge_name)} : ${plain(num(c.amount) * qty)}</div>`)
           .join('')
         : '';
+
+      // QTY column is gone, so show quantity next to the name when it is more than 1
+      const qtyText = qty > 1 ? ` × ${qty}` : '';
 
       return `
       <tr>
         <td class="c">${idx + 1}</td>
-        <td>${esc(item.product_name)}${huidLine}${diamondHtml}</td>
-        <td class="c">${qty}</td>
-        <td class="c">${DEFAULT_HSN}</td>
-        ${cfg.show_weight ? `<td class="c">${fixed3(num(item.gross_weight) * qty)}</td>` : ''}
-        ${cfg.show_weight ? `<td class="c">${stoneWeight > 0 ? fixed3(stoneWeight) : ''}</td>` : ''}
+        <td class="desc">${esc(item.product_name)}${qtyText}${huidLine}${diamondHtml}</td>
         ${cfg.show_weight ? `<td class="c">${fixed3(num(item.net_weight) * qty)}</td>` : ''}
-        ${cfg.show_value_added_charges ? `<td class="c">${vaPercent > 0 ? pctText(vaPercent) : ''}</td>` : ''}
-        ${cfg.show_making_charges ? `<td class="c">${num(item.making_charge_amount) > 0 ? plain(item.making_charge_amount) : ''}</td>` : ''}
-        ${cfg.show_value_added_charges ? `<td class="c">${stoneAmt > 0 ? plain(stoneAmt) : ''}</td>` : ''}
+                ${cfg.show_value_added_charges ? `<td class="c">${vaPercent > 0 ? pctText(vaPercent) : EMPTY_CELL}</td>` : ''}
         <td class="c">${plain(rate)}</td>
+        ${cfg.show_making_charges ? `<td class="c">${num(item.making_charge_amount) > 0 ? plain(item.making_charge_amount) : EMPTY_CELL}</td>` : ''}
+        ${cfg.show_value_added_charges ? `<td class="c">${stoneAmt > 0 ? plain(stoneAmt) : EMPTY_CELL}</td>` : ''}
         <td class="r">${fixed2(taxable)}</td>
       </tr>`;
     })
     .join('');
 
-  const headWeight = cfg.show_weight ? '<th>GROSS WT</th><th>ST.WT</th><th>NET WT</th>' : '';
+  // Grid: NO | DESCRIPTION | NET WT | V.Addn | RATE/GM | MC | SC | AMOUNT
+  const headWeight = cfg.show_weight ? '<th>NET WT</th>' : '';
   const headVa = cfg.show_value_added_charges ? '<th>V.Addn</th>' : '';
   const headMc = cfg.show_making_charges ? '<th>MC</th>' : '';
   const headStone = cfg.show_value_added_charges ? '<th>SC</th>' : '';
 
+  // Portrait A5 is narrow, so it gets a different column split.
+  const portrait = page.key === 'a5p';
+  const w = portrait
+    ? { no: 6, desc: 23, wt: 13, va: 10, rate: 11, mc: 10, sc: 9, amt: 18 }
+    : { no: 5, desc: 31, wt: 12, va: 9, rate: 10, mc: 9, sc: 8, amt: 15 };
+
   const colGroupHtml = `
     <colgroup>
-      <col style="width: 4%;" />
-      <col style="width: 25%;" />
-      <col style="width: 5%;" />
-      <col style="width: 7%;" />
-      ${cfg.show_weight ? '<col style="width: 9%;" /><col style="width: 7%;" /><col style="width: 8%;" />' : ''}
-      ${cfg.show_value_added_charges ? '<col style="width: 7%;" />' : ''}
-      ${cfg.show_making_charges ? '<col style="width: 6%;" />' : ''}
-      ${cfg.show_value_added_charges ? '<col style="width: 6%;" />' : ''}
-      <col style="width: 7%;" />
-      <col style="width: 9%;" />
+      <col style="width: ${w.no}%;" />
+      <col style="width: ${w.desc}%;" />
+      ${cfg.show_weight ? `<col style="width: ${w.wt}%;" />` : ''}
+      ${cfg.show_value_added_charges ? `<col style="width: ${w.va}%;" />` : ''}
+      <col style="width: ${w.rate}%;" />
+      ${cfg.show_making_charges ? `<col style="width: ${w.mc}%;" />` : ''}
+      ${cfg.show_value_added_charges ? `<col style="width: ${w.sc}%;" />` : ''}
+      <col style="width: ${w.amt}%;" />
     </colgroup>`;
 
   const purchaseBillNo =
@@ -344,23 +371,19 @@ export function buildInvoiceHtml(
     ? `
     <table class="items exchGrid">
       <colgroup>
-        <col style="width: 30%;" />
-        <col style="width: 13%;" />
-        <col style="width: 13%;" />
-        <col style="width: 13%;" />
-        <col style="width: 13%;" />
+        <col style="width: 46%;" />
         <col style="width: 18%;" />
+        <col style="width: 16%;" />
+        <col style="width: 20%;" />
       </colgroup>
       <thead>
         <tr>
-          <th colspan="6" class="purchaseLabel">
+          <th colspan="4" class="purchaseLabel">
             OLD GOLD EXCHANGE ${purchaseBillNo ? `&nbsp;·&nbsp; Ref Bill No: ${esc(purchaseBillNo)}` : ''}
           </th>
         </tr>
         <tr>
           <th style="text-align: left; padding-left: 4px;">DESCRIPTION</th>
-          <th>GROSS WT</th>
-          <th>STONE WT</th>
           <th>NET WT</th>
           <th>RATE</th>
           <th>AMOUNT</th>
@@ -371,12 +394,7 @@ export function buildInvoiceHtml(
       .map(
         (e) => `
           <tr>
-            <td style="text-align: left; padding-left: 4px;">${esc(e.description || 'Old Gold')}</td>
-            <td class="c">${fixed3(e.gross_weight)}</td>
-            <td class="c">${(() => {
-            const sw = num((e as any).stone_weight ?? (e as any).dust_weight ?? 0);
-            return sw > 0 ? fixed3(sw) : '';
-          })()}</td>
+            <td class="desc">${esc(e.description || 'Old Gold')}</td>
             <td class="c">${fixed3(displayNetWeight(e))}</td>
             <td class="c">${plain(e.rate_per_gram)}</td>
             <td class="r">${fixed2(e.amount)}</td>
@@ -384,7 +402,7 @@ export function buildInvoiceHtml(
       )
       .join('')}
         <tr class="exchTotalRow">
-          <td colspan="3" class="r" style="font-weight: 700;">Exchange Total Weight:</td>
+          <td class="r" style="font-weight: 700;">Exchange Total Weight:</td>
           <td class="c" style="font-weight: 700;">${fixed3(f.exchangeNetWeight)}</td>
           <td class="r" style="font-weight: 700;">Total:</td>
           <td class="r" style="font-weight: 700;">${fixed2(f.exchangeTotal)}</td>
@@ -401,25 +419,19 @@ export function buildInvoiceHtml(
     .filter(Boolean)
     .join(' &nbsp;·&nbsp; ');
 
+  const hasLogo = !!(cfg.show_logo && shop.logoUrl);
   const headerHtml = showHF
     ? `
-    <div class="hdr">
-      ${cfg.show_logo && shop.logoUrl ? `<img class="logo" src="${esc(shop.logoUrl)}" />` : ''}
+        <div class="hdr ${hasLogo ? '' : 'noLogo'}">
+      ${hasLogo ? `<img class="logo" src="${esc(shop.logoUrl)}" />` : ''}
       <div class="hdrText">
         <div class="company">${esc(shop.name)}</div>
         ${addressLine ? `<div class="companyDetail">${esc(addressLine)}</div>` : ''}
         ${contactLine ? `<div class="companyDetail">${contactLine}</div>` : ''}
-        ${regLine ? `<div class="companyDetail">${regLine}</div>` : ''}
+        
       </div>
     </div>`
     : `<div style="height:${LETTERHEAD_SPACE_PX}px"></div>`;
-
-  const footerText = cfg.invoice_footer || `Thank you for your business — ${shop.name}`;
-  const footerHtml = showHF
-    ? `
-    ${cfg.terms_and_conditions ? `<div class="terms"><b>Terms &amp; Conditions</b><br/>${esc(cfg.terms_and_conditions)}</div>` : ''}
-    <div class="footer">${esc(footerText)}</div>`
-    : '';
 
   const rateEntries = Array.from(
     new Map((invoice.items ?? []).map((i) => [i.metal_name, num(i.metal_rate)])).entries()
@@ -497,24 +509,26 @@ export function buildInvoiceHtml(
     receivedTotal > 0 ? sumRow('Received', fixed2(receivedTotal)) : '',
     !customerGetsMoney
       ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : 'strong')
-      
       : '',
-          payout > 0 ? sumRow('PAY TO CUSTOMER', fixed2(payout), 'strong due') : '',
+    payout > 0 ? sumRow('PAY TO CUSTOMER', fixed2(payout), 'strong due') : '',
   ].join('');
-  
 
   return `
   <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="pdf-page-size" content="${page.width}x${page.height}" />
     <style>
-      @page { size: A4; margin: 0; }
+      @page { size: ${page.css}; margin: 0; }
       * { box-sizing: border-box; }
-      body { margin: 0; padding: 24px 36px; font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; }
-      .hdr { display: flex; align-items: center; justify-content: center; gap: 12px; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 14px; text-align: center; }
-      .logo { width: 56px; height: 56px; object-fit: contain; }
-      .company { font-size: 20px; font-weight: 700; }
-      .companyDetail { font-size: 11px; margin-top: 2px; line-height: 1.4; }
+            html { margin: 0; padding: 0; }
+      body { margin: 0; padding: 24px 36px; font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; ${page.key === 'a4' ? '' : `width: ${page.wMm}mm; max-width: ${page.wMm}mm; overflow-x: hidden;`} }
+            .hdr { position: relative; display: flex; align-items: center; justify-content: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 14px; text-align: center; min-height: 64px; }
+      .logo { position: absolute; left: 0; top: 0; width: 64px; height: 64px; object-fit: contain; }
+      .hdrText { flex: 1; padding: 0 76px; }
+      .hdr.noLogo .hdrText { padding: 0; }
+      .company { font-size: 28px; font-weight: 700; line-height: 1.15; }
+      .companyDetail { font-size: 12.5px; font-weight: 700; margin-top: 3px; line-height: 1.4; }
       .topBox { display: flex; border: 1.5px solid #000; }
       .cust { flex: 1.1; padding: 6px 10px; border-right: 1.5px solid #000; }
       .custName { font-weight: 700; font-size: 14px; }
@@ -529,6 +543,7 @@ export function buildInvoiceHtml(
 
       .c { text-align: center; white-space: nowrap; }
       .r { text-align: right; white-space: nowrap; padding-right: 4px; }
+      .desc { text-align: left; padding-left: 4px; overflow-wrap: anywhere; word-break: break-word; }
       .bold { font-weight: 700; }
       .sub { font-size: 10px; margin-top: 1px; font-weight: normal; }
       .sub.dia { font-weight: 700; font-size: 10.5px; }
@@ -558,9 +573,47 @@ export function buildInvoiceHtml(
       table.sum tr.due td { color: #b00020; }
       .terms { margin-top: 24px; font-size: 10.5px; border-top: 1px solid #999; padding-top: 8px; white-space: pre-line; }
       .footer { margin-top: 16px; font-size: 11px; text-align: center; border-top: 1px solid #999; padding-top: 10px; white-space: pre-line; }
+
+      /* Never split a row / block across pages, repeat the header on a new page */
+      table.items tr { page-break-inside: avoid; }
+      table.items thead { display: table-header-group; }
+      .below, .pay, .exchGrid { page-break-inside: avoid; }
+
+      /* ---------- A5 landscape (210 x 148 mm) ----------
+         Selectors use the class only (no "body.") so they also work on web,
+         where the body is turned into a div. */
+            .a5l { padding: 7mm 10mm; }
+      .a5l table.items th, .a5l table.items td { font-size: 11.5px; padding: 3px 1px; }
+      .a5l .company { font-size: 18px; }
+      .a5l .payDash { margin-top: 16px; }
+
+      /* ---------- A5 portrait (148 x 210 mm) - narrower, smaller type ---------- */
+      .a5p { padding: 16px 20px; font-size: 11px; }
+      .a5p .hdr { gap: 8px; padding-bottom: 6px; margin-bottom: 8px; }
+      .a5p .logo { width: 60px; height: 60px; margin-left: 20px; margin-top: -4px; }
+      .a5p .company { font-size: 16px; }
+      .a5p .companyDetail { font-size: 11.5px; }
+      .a5p .custName { font-size: 12px; }
+      .a5p .meta { font-size: 11px; }
+      .a5p table.items th, .a5p table.items td { font-size: 10px; padding: 3px 1px; letter-spacing: -0.2px; }
+      .a5p table.items th { font-size: 9px; }
+      .a5p .c, .a5p .r { white-space: normal; }
+      .a5p .sub { font-size: 8.5px; }
+      .a5p .ng { padding-left: 20px; font-size: 10.5px; }
+      .a5p table.tot { width: 220px; }
+      .a5p table.sum { width: 230px; }
+      .a5p table.tot td, .a5p table.sum td { font-size: 11px; }
+      .a5p table.tot td.v, .a5p table.sum td.v { width: 85px; }
+      .a5p .payDash { margin-top: 16px; }
+      .a5p .modes { gap: 6px 12px; }
+      .a5p .modeLabel, .a5p .modeAmt { font-size: 11px; }
+      .a5p .modeAmt { margin-top: 6px; }
+
+      /* Never let text spill out of a cell */
+      table.items td, table.items th { overflow-wrap: anywhere; word-break: break-word; }
     </style>
   </head>
-  <body>
+  <body class="${page.key}">
     ${headerHtml}
 
     <div class="topBox">
@@ -571,9 +624,8 @@ export function buildInvoiceHtml(
         ${invoice.customer_gstin && gst ? `<div>GSTIN: ${esc(invoice.customer_gstin)}</div>` : ''}
       </div>
       <div class="meta">
-        ${gst ? `<div>TAX INVOICE${shop.gstin ? ` GSTIN: ${esc(shop.gstin)}` : ''}</div>` : ''}
         ${gst ? `<div>SALES &nbsp;Bill No : ${esc(invoice.invoice_number)}</div>` : ''}
-        <div>Date : ${fmtDate(invoice.invoice_date)}${rateEntries ? ` ${rateEntries}` : ''}</div>
+        <div>Date : ${fmtDate(invoice.invoice_date)}</div>
       </div>
     </div>
 
@@ -583,10 +635,7 @@ export function buildInvoiceHtml(
         <tr>
           <th>NO</th>
           <th style="text-align:left; padding-left: 4px;">DESCRIPTION</th>
-          <th>QTY</th>
-          <th>HSN</th>
-          ${headWeight}${headVa}${headMc}${headStone}
-          <th>RATE</th>
+          ${headWeight}${headVa}<th>RATE/GM</th>${headMc}${headStone}
           <th>AMOUNT</th>
         </tr>
       </thead>
@@ -609,7 +658,6 @@ export function buildInvoiceHtml(
       <table class="sum">${summaryRows}</table>
     </div>
 
-    
   </body>
   </html>`;
 }
@@ -639,6 +687,8 @@ async function loadInvoiceHtml(
       show_value_added_charges: invoiceSettings.show_value_added_charges,
       invoice_footer: invoiceSettings.invoice_footer,
       terms_and_conditions: invoiceSettings.terms_and_conditions,
+      print_size: invoiceSettings.print_size ?? 'A4',
+      a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
     }
     : {};
 
@@ -649,12 +699,8 @@ async function loadInvoiceHtml(
 
 async function renderPdf(html: string): Promise<{ uri: string; base64: string | null }> {
   const Print = await import('expo-print');
-  const { uri, base64 } = await Print.printToFileAsync({
-    html,
-    base64: true,
-    width: 595,
-    height: 842,
-  });
+  const { width, height } = pdfSizeFromHtml(html);
+  const { uri, base64 } = await Print.printToFileAsync({ html, base64: true, width, height });
   return { uri, base64: base64 ?? null };
 }
 
@@ -720,18 +766,25 @@ export async function sharePdfFromHtml(
 let printInFlight = false;
 
 export async function printHtml(html: string, _variant: 'a4' = 'a4'): Promise<void> {
+  // ---------------- Native (Android / iOS) ----------------
   if (Platform.OS !== 'web') {
     if (printInFlight) return; // ignore double taps
     printInFlight = true;
     try {
       const Print = await import('expo-print');
+      const { width, height } = pdfSizeFromHtml(html);
+
+      // Render a PDF at the exact page size first, then print THAT file.
+      // printAsync({ html }) ignores @page on many devices and prints on A4,
+      // which is what made the A5 layout overlap / get clipped.
+      const { uri } = await Print.printToFileAsync({ html, width, height });
+
       try {
-        await Print.printAsync({ html });
+        await Print.printAsync({ uri });
       } catch (e: any) {
         // Android can get stuck with a print request that never completed.
-        // Fall back to a PDF + share sheet, which has no such lock.
+        // Fall back to the share sheet, which has no such lock.
         if (!String(e?.message ?? '').includes('already in progress')) throw e;
-        const { uri } = await Print.printToFileAsync({ html, width: 595, height: 842 });
         const Sharing = await import('expo-sharing');
         await Sharing.shareAsync(uri, {
           mimeType: 'application/pdf',
@@ -745,12 +798,17 @@ export async function printHtml(html: string, _variant: 'a4' = 'a4'): Promise<vo
     return;
   }
 
+  // ---------------- Web ----------------
   const doc = (globalThis as any).document;
   if (!doc) throw new Error('Printing is not available here.');
 
+  const { width: ptW } = pdfSizeFromHtml(html);
+  const pxW = Math.round((ptW * 96) / 72); // A4 = 794, A5 landscape = 794, A5 portrait = 560
+
   await new Promise<void>((resolve, reject) => {
     const iframe = doc.createElement('iframe');
-    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+    // Real page width (not 0x0) so the layout is calculated correctly before printing.
+    iframe.style.cssText = `position:fixed;left:-10000px;top:0;width:${pxW}px;height:1200px;border:0;visibility:hidden;`;
     const cleanup = () => setTimeout(() => iframe.remove(), 1000);
 
     iframe.onload = () => {

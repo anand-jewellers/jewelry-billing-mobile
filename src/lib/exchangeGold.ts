@@ -76,11 +76,16 @@ export const COMMON_PURITIES = [
 // export const SADHA_LABEL = 'SADHA';
 export const SADHA_OLD_PERCENT = 80;
 
+// Silver old-% default
+export const SILVER_OLD_PERCENT = 75;
+
 // Default Old % when a purity is selected (the cashier can still change it)
 export function defaultOldPercentForPurity(purityPercent: number): number {
-  if (Math.abs(purityPercent - 91.6) < 0.05) return 100; // 22K / 916
-  if (Math.abs(purityPercent - 75) < 0.05) return 75;    // 18K / 750
+  if (Math.abs(purityPercent - 91.6) < 0.05) return 100;            // 22K / 916
+  if (Math.abs(purityPercent - 75) < 0.05) return 75;               // 18K / 750
+  if (Math.abs(purityPercent - 92.5) < 0.05) return SILVER_OLD_PERCENT; // 925 silver
   return 0; // anything else: leave empty
 }
+
 
 export const OLD_PERCENT_STEPS: number[] = [60, 65, 70, 75, 80, 85, 90, 95, 100];

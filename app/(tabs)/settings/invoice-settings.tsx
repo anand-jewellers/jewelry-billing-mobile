@@ -1,7 +1,7 @@
 // app\(tabs)\settings\invoice-settings.tsx
 
 import { useEffect, useState } from 'react';
-import { ScrollView, Text, View, ActivityIndicator, StyleSheet } from 'react-native';
+import { ScrollView, Text, View, ActivityIndicator, StyleSheet, Pressable } from 'react-native';
 import { Card, Input, Button } from '../../../src/components/ui';
 import { ToggleRow } from '../../../src/components/master';
 import { colors, spacing } from '../../../src/theme';
@@ -19,6 +19,8 @@ const emptyForm: Omit<InvoiceSettings, 'id'> = {
   show_weight: true,
   show_making_charges: true,
   show_value_added_charges: true,
+  print_size: 'A4',
+  a5_orientation: 'landscape',
 };
 
 export default function InvoiceSettingsScreen() {
@@ -30,7 +32,7 @@ export default function InvoiceSettingsScreen() {
 
   useEffect(() => {
     getInvoiceSettings()
-      .then((data) => setForm(data))
+      .then((data) => setForm({ ...emptyForm, ...data }))
       .catch(() => setError('Could not load invoice settings.'))
       .finally(() => setLoading(false));
   }, []);
@@ -95,6 +97,29 @@ export default function InvoiceSettingsScreen() {
         />
       </Card>
 
+      <Card style={{ marginBottom: spacing.lg }}>
+        <ChoiceRow
+          label="Print Size"
+          value={form.print_size}
+          options={[
+            { value: 'A4', label: 'A4' },
+            { value: 'A5', label: 'A5' },
+          ]}
+          onChange={(v) => setForm((f) => ({ ...f, print_size: v }))}
+        />
+        {form.print_size === 'A5' && (
+          <ChoiceRow
+            label="A5 Dimension"
+            value={form.a5_orientation}
+            options={[
+              { value: 'landscape', label: '210mm × 148mm' },
+              { value: 'portrait', label: '148mm × 210mm' },
+            ]}
+            onChange={(v) => setForm((f) => ({ ...f, a5_orientation: v }))}
+          />
+        )}
+      </Card>
+
       <Card>
         <Text style={styles.sectionTitle}>Print Options</Text>
         <ToggleRow label="Show Logo" value={form.show_logo} onValueChange={(v) => setForm((f) => ({ ...f, show_logo: v }))} />
@@ -116,6 +141,44 @@ export default function InvoiceSettingsScreen() {
         <Button label={saving ? 'Saving…' : 'Save Changes'} onPress={handleSave} loading={saving} />
       </View>
     </ScrollView>
+  );
+}
+
+function ChoiceRow<T extends string>({
+  label, value, options, onChange,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <View style={{ marginBottom: spacing.md }}>
+      <Text style={styles.sectionTitle}>{label}</Text>
+      <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' }}>
+        {options.map((o) => {
+          const active = o.value === value;
+          return (
+            <Pressable
+              key={o.value}
+              onPress={() => onChange(o.value)}
+              style={{
+                paddingVertical: 10,
+                paddingHorizontal: 14,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: active ? colors.primary : colors.border,
+                backgroundColor: active ? colors.primary : colors.surface,
+              }}
+            >
+              <Text style={{ color: active ? '#fff' : colors.textPrimary, fontWeight: '600', fontSize: 13 }}>
+                {o.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
   );
 }
 

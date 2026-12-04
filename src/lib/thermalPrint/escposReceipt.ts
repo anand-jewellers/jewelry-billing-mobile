@@ -48,9 +48,9 @@ const CUT_PAPER = `${GS}V\x00`;
 const LF = '\n';
 
 // Character size (GS ! n): 0x01 = double height, 0x11 = double width + height
-const SIZE_NORMAL = `${GS}!\x00`;
-const SIZE_TALL = `${GS}!\x01`; // same chars per line, taller text
-const SIZE_DOUBLE = `${GS}!\x11`; // half the chars per line, 2x size
+const SIZE_NORMAL: string = `${GS}!\x00`;
+const SIZE_TALL: string = `${GS}!\x01`;
+const SIZE_DOUBLE: string = `${GS}!\x11`;
 
 const STRIKE_ON = `${ESC}G\x01`;  // double-strike (heavier print)
 const STRIKE_OFF = `${ESC}G\x00`;
@@ -67,18 +67,17 @@ const STRIKE_OFF = `${ESC}G\x00`;
 // HEADER_LINE_DOTS: 30 = printer default, 40 = more airy
 // ===========================================================
 const HEADER_FONT = FONT_A;
-const HEADER_SIZE = SIZE_NORMAL; // keep NORMAL (SIZE_TALL is too big)
-
-const HEADER_SPACING = 4;
-const SPACING_ON = `${ESC} ${String.fromCharCode(HEADER_SPACING)}`; // ESC SP n
+const HEADER_SIZE = SIZE_DOUBLE;    // double width + double height
+const HEADER_SPACING = 0;           // extra letter spacing is not needed at double width
+const SPACING_ON = `${ESC} ${String.fromCharCode(HEADER_SPACING)}`;
 const SPACING_OFF = `${ESC} \x00`;
 
-const HEADER_LINE_DOTS = 40;
-const LINE_HEADER = `${ESC}3${String.fromCharCode(HEADER_LINE_DOTS)}`; // ESC 3 n
-const LINE_RESET = `${ESC}2`; // back to default line spacing
+const HEADER_LINE_DOTS = 56;
+const LINE_HEADER = `${ESC}3${String.fromCharCode(HEADER_LINE_DOTS)}`;
+const LINE_RESET = `${ESC}2`;
 
-// Font A letters are 12 dots wide, so fewer fit per line with spacing
-const HEADER_CHARS = Math.floor(PAPER_DOTS / (12 + HEADER_SPACING));
+// Double width = 24 dots per character, so only 24 characters fit per line
+const HEADER_CHARS = Math.floor(PAPER_DOTS / (24 + HEADER_SPACING));
 
 // ===========================================================
 // FOOTER STYLE (contact, valid only for 1hr, scheme, GST note)
@@ -91,10 +90,13 @@ const HEADER_CHARS = Math.floor(PAPER_DOTS / (12 + HEADER_SPACING));
 // wider. Keep it at 1 or less so the longest line still fits one line.
 // ===========================================================
 const FOOTER_FONT = FONT_A;
-const FOOTER_SPACING = 0;
+const FOOTER_SPACING = 0;           // was 2
 const FOOTER_SPACING_ON = `${ESC} ${String.fromCharCode(FOOTER_SPACING)}`;
 const FOOTER_SPACING_OFF = `${ESC} \x00`;
-const FOOTER_CHARS = Math.floor(PAPER_DOTS / (12 + FOOTER_SPACING));
+const FOOTER_CHARS = Math.floor(PAPER_DOTS / (12 + FOOTER_SPACING));   // 48
+const FOOTER_SIZE = SIZE_NORMAL;    // was SIZE_TALL
+const FOOTER_LINE_DOTS = 56;
+const LINE_FOOTER = `${ESC}3${String.fromCharCode(FOOTER_LINE_DOTS)}`;
 
 // ESC \ nL nH = move the print position right by n dots
 // Product detail rows are moved 20 dots to the right
@@ -103,6 +105,16 @@ const SHIFT_ITEM = `${ESC}\\${String.fromCharCode(ITEM_SHIFT_DOTS, 0)}`;
 
 // Max value characters so shift + label + ": " + value never passes the paper edge
 const ITEM_VALUE_CHARS = Math.floor((PAPER_DOTS - ITEM_SHIFT_DOTS) / 12) - LABEL_W - 2;
+
+// NETT ROW STYLE (must stay below ITEM_SHIFT_DOTS)
+const NETT_SIZE: string = SIZE_DOUBLE;   // was SIZE_TALL
+const NETT_LINE_DOTS = 56;
+const LINE_NETT = `${ESC}3${String.fromCharCode(NETT_LINE_DOTS)}`;
+
+const NETT_CHAR_DOTS = NETT_SIZE === SIZE_DOUBLE ? 24 : 12;
+const NETT_LABEL_CHARS = NETT_SIZE === SIZE_DOUBLE ? 10 : LABEL_W;
+const NETT_VALUE_CHARS =
+  Math.floor((PAPER_DOTS - ITEM_SHIFT_DOTS) / NETT_CHAR_DOTS) - NETT_LABEL_CHARS - 2;
 
 
 // ESC \ nL nH = move the print position right by n dots (10 dots here)
@@ -174,8 +186,11 @@ const footerLine = (text: string) => {
   const t = clean(text).trim();
   if (!t) return LF;
   return (
-    FOOTER_FONT + FOOTER_SPACING_ON + t.slice(0, FOOTER_CHARS) + LF +
-    FOOTER_SPACING_OFF + FONT_A
+    BOLD_ON +
+    FOOTER_FONT + FOOTER_SIZE + FOOTER_SPACING_ON +
+    t.slice(0, FOOTER_CHARS) + LF +
+    FOOTER_SPACING_OFF + SIZE_NORMAL + FONT_A +
+    BOLD_OFF
   );
 };
 
@@ -189,24 +204,32 @@ function billingTimeShort(iso: string): string {
   return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${String(d.getFullYear()).slice(-2)} ${p(h12)}:${p(d.getMinutes())} ${h24 >= 12 ? 'PM' : 'AM'}`;
 }
 
+// Timestamp on its own line: bold, normal size (Font A), same as the item name
+const timestampLine = (iso: string) =>
+  ALIGN_CENTER + BOLD_ON + FONT_A + SIZE_NORMAL +
+  billingTimeShort(iso) + LF +
+  BOLD_OFF + ALIGN_LEFT;
+
 // "NEW ITEM : 916 Gold Ornaments   13-11-26 12:39 PM"
 // Item title on the left, timestamp at the right end of the SAME line.
 // If the title is too long, the extra part continues on the next line.
+// "NEW ITEM : 916 - GOLD CHAIN   04-12-26 03:45 PM"
+// Same style as the OLD ITEM line: bold, normal size (Font A), all caps.
 function itemTitleWithTime(label: string, name: string, iso?: string): string {
-  // No timestamp: print just the title
+  const title = `${label}${name}`.toUpperCase();
+
   if (!iso) {
-    const plainLines = wrap(`${label}${name}`, SMALL_CHARS);
+    const plainLines = wrap(title, WIDTH);
     if (plainLines.length === 0) plainLines.push('');
-    return FONT_B + plainLines.map((l) => l + LF).join('') + FONT_A;
+    return BOLD_ON + FONT_A + plainLines.map((l) => l + LF).join('') + BOLD_OFF;
   }
 
   const time = billingTimeShort(iso);
-  const firstMax = SMALL_CHARS - time.length - 1;
-  const lines = wrap(`${label}${name}`, firstMax);
+  const lines = wrap(title, WIDTH - time.length - 1);
   if (lines.length === 0) lines.push('');
-  const first = lines[0].padEnd(SMALL_CHARS - time.length, ' ') + time;
+  const first = lines[0].padEnd(WIDTH - time.length, ' ') + time;
   const rest = lines.slice(1);
-  return FONT_B + [first, ...rest].map((l) => l + LF).join('') + FONT_A;
+  return BOLD_ON + FONT_A + [first, ...rest].map((l) => l + LF).join('') + BOLD_OFF;
 }
 
 // "Label           : value" — same look as the slip rows
@@ -227,6 +250,12 @@ function itemRow(label: string, value: string): string {
 }
 const itemBoldRow = (label: string, value: string) => BOLD_ON + itemRow(label, value) + BOLD_OFF;
 
+// Small dash under/over a value, exactly as long as the value itself
+function amountDash(value: string): string {
+  const len = clean(value).slice(0, ITEM_VALUE_CHARS).length;
+  return `${SHIFT_ITEM}${' '.repeat(LABEL_W + 2)}${'-'.repeat(len)}${LF}`;
+}
+
 // Summary rows (Discount, Nett RS, Paid): shifted right like the product rows
 function summaryRow(label: string, value: string): string {
   const lbl = clean(label).slice(0, LABEL_W).padEnd(LABEL_W, ' ');
@@ -236,6 +265,19 @@ function summaryRow(label: string, value: string): string {
 
 const boldSummaryRow = (label: string, value: string) =>
   BOLD_ON + summaryRow(label, value) + BOLD_OFF;
+
+// Nett row: bigger, bold, double-strike, with room for the taller line
+function nettRow(label: string, value: string): string {
+  const lbl = clean(label).slice(0, NETT_LABEL_CHARS).padEnd(NETT_LABEL_CHARS, ' ');
+  const val = clean(value).slice(0, NETT_VALUE_CHARS);
+  return (
+    LINE_NETT +
+    BOLD_ON + STRIKE_ON + NETT_SIZE +
+    `${SHIFT_ITEM}${lbl}: ${val}${LF}` +
+    SIZE_NORMAL + STRIKE_OFF + BOLD_OFF +
+    LINE_RESET
+  );
+}
 
 const VA_CHARGE = 'Value Added Charge';
 const STONE_CHARGE = 'Stone Charge';
@@ -262,6 +304,19 @@ function isPieceItem(item: InvoiceItemDetail): boolean {
     num(item.total) > 0
   );
 }
+
+// "916 - Gold Chain": purity printed before the item name
+function itemDisplayName(item: InvoiceItemDetail): string {
+  const name = String(item.product_name ?? '').trim();
+  const purity = String((item as any).purity_name ?? '').trim();
+
+  if (!purity) return name;
+  if (isPieceItem(item)) return name; // piece-rate items already print "GOLD PC RATE Item"
+  if (name.toLowerCase().startsWith(purity.toLowerCase())) return name; // avoid "916 - 916 Gold Chain"
+
+  return `${purity} - ${name}`;
+}
+
 
 // Short centered dash line (EDIT PIECE_DASH_CHARS to make it longer / shorter)
 const PIECE_DASH_CHARS = 8;
@@ -367,6 +422,9 @@ export async function printThermalReceiptDirect(
 
   let out = INIT;
 
+  // Time of this print, taken once so every part of the slip uses the same moment
+  const printedAt = new Date().toISOString();
+
   // -------------------------------------------------------
   // Shop header (clear bold font, all lines same style)
   //
@@ -381,7 +439,8 @@ export async function printThermalReceiptDirect(
   if (isEstimate) {
     // Estimate: phone -> ROUGH ESTIMATE -> Gold / Silver rate
     if (shop.phone) out += centerHead(`Ph: ${shop.phone}`);
-    out += centerHead('ROUGH ESTIMATE');
+    out += centerHead('ESTIMATION');
+    out += timestampLine(printedAt);
 
     // Pass display.gold_rate and display.silver_rate to print the rate line
     const goldRate = display.gold_rate;
@@ -406,6 +465,7 @@ export async function printThermalReceiptDirect(
       .filter(Boolean)
       .join(' | ');
     if (reg) out += centerHead(reg);
+    out += timestampLine(printedAt);
   }
 
   out += dashed();
@@ -423,10 +483,12 @@ export async function printThermalReceiptDirect(
   const igstRate = subtotalOverall > 0 ? (igstTotal / subtotalOverall) * 100 : 0;
 
   const itemCount = (invoice.items ?? []).length;
+  let newTotalWt = 0;
 
   (invoice.items ?? []).forEach((item: InvoiceItemDetail, idx: number) => {
     const qty = num(item.quantity) || 1;
     const grossWt = round3(num(item.gross_weight) * qty);
+    newTotalWt = round3(newTotalWt + grossWt);
     const netWt = round3(num(item.net_weight) * qty);
     const lessWt = round3(Math.max(0, grossWt - netWt));
 
@@ -449,16 +511,12 @@ export async function printThermalReceiptDirect(
       itemIgst > 0 ||
       num(item.tax_amount) > 0;
 
-    // Separator between items (the first item already has the header dashes)
-    if (idx > 0) out += dashed();
-
     // Title + timestamp on the SAME line:
     // "NEW ITEM : 916 Gold Ornaments   13-11-26 12:39 PM"
     const titleLabel = itemCount > 1 ? `NEW ITEM ${idx + 1} : ` : 'NEW ITEM : ';
     out += itemTitleWithTime(
       titleLabel,
-      String(item.product_name ?? ''),
-      idx === 0 ? invoice.invoice_date : undefined
+      itemDisplayName(item)
     );
 
     // "Qty: 1 Tag:"  (tag left empty for hand writing)
@@ -470,26 +528,22 @@ export async function printThermalReceiptDirect(
     if (isPieceItem(item)) {
       const metal = String(item.metal_name ?? '').trim().toUpperCase() || 'GOLD';
 
-      out += pieceDash();
       out += pieceCenter(`${metal} PC RATE Item`);
-      out += pieceDash();
 
-      let taxPrinted = false;
       if (hasSplitGst) {
-        if (itemCgst > 0) { out += itemRow(`CGST @ ${cgstRate.toFixed(1)}%`, fixed2(itemCgst)); taxPrinted = true; }
-        if (itemSgst > 0) { out += itemRow(`SGST @ ${sgstRate.toFixed(1)}%`, fixed2(itemSgst)); taxPrinted = true; }
+        if (itemCgst > 0) out += itemRow(`CGST @ ${cgstRate.toFixed(1)}%`, fixed2(itemCgst));
+        if (itemSgst > 0) out += itemRow(`SGST @ ${sgstRate.toFixed(1)}%`, fixed2(itemSgst));
       } else if (itemIgst > 0) {
         out += itemRow(`GST @ ${igstRate.toFixed(1)}%`, fixed2(itemIgst));
-        taxPrinted = true;
       } else if (num(item.tax_amount) > 0) {
         out += itemRow('Tax', fixed2(item.tax_amount));
-        taxPrinted = true;
       }
 
-      if (taxPrinted) out += pieceDash();
+      out += amountDash(plain(item.total));
       out += itemRow('Gross', plain(item.total));
-      if (itemCount > 1) out += LF; // gap only when more items follow
-      return; // skip the weight / rate / charges block below
+      out += amountDash(plain(item.total));
+      if (itemCount > 1) out += LF;
+      return;
     }
 
     // Weights + rate
@@ -516,6 +570,10 @@ export async function printThermalReceiptDirect(
       (showMaking && num(item.making_charge_amount) > 0) ||
       (showVa && (stoneLine || diamondLines.length > 0 || otherLines.length > 0));
 
+    // Every dash in this item is as long as the Gross amount
+    const grossText = fixed2(item.total);
+    if (hasCharges && itemHasTax) out += amountDash(grossText);
+
     if (showMaking && num(item.making_charge_amount) > 0) {
       out += itemRow('MC', plain(item.making_charge_amount));
     }
@@ -523,7 +581,6 @@ export async function printThermalReceiptDirect(
       out += itemRow('Stone Charges', plain(num(stoneLine.amount) * qty));
     }
 
-    // Diamonds: weight (e.g. "0.25 ct") + amount, one pair of rows per diamond
     if (showVa) {
       for (const c of diamondLines) {
         out += itemRow('Diamond Wt', diamondWeightOf(c.charge_name) + ' ct');
@@ -531,13 +588,16 @@ export async function printThermalReceiptDirect(
       }
       for (const c of otherLines) out += itemRow(c.charge_name, plain(num(c.amount) * qty));
     }
-    if (hasCharges) out += tightDash();
+
+    // Dash under the charges (when no tax, the dash above Gross does this job)
+    if (hasCharges && itemHasTax) out += amountDash(grossText);
+
 
     // Total BEFORE GST (only when this item has tax)
     if (itemHasTax) {
       out += itemBoldRow('Total', fixed2(itemTaxable));
-      out += tightDash();
     }
+    if (hasCharges && itemHasTax) out += amountDash(grossText);
 
     // Tax (only exists when GST was applied)
     if (hasSplitGst) {
@@ -549,8 +609,9 @@ export async function printThermalReceiptDirect(
       out += itemRow('Tax', fixed2(item.tax_amount));
     }
 
-    if (itemHasTax) out += tightDash();
-    out += itemBoldRow('Gross', fixed2(item.total));
+    out += amountDash(grossText);
+    out += itemBoldRow('Gross', grossText);
+    out += amountDash(grossText);
     out += LF;
   });
 
@@ -559,7 +620,11 @@ export async function printThermalReceiptDirect(
   const singlePieceItem = itemCount === 1 && isPieceItem(invoice.items[0]);
   if (itemCount > 1 && !singlePieceItem) {
     out += tightDash();
-    out += itemBoldRow('NEW TOTAL', fixed2(f.grand + f.discount));
+    if (showWeight && newTotalWt > 0) {
+      out += itemBoldRow('NEW TOTAL WEIGHT', `${fixed3(newTotalWt)} gms`);
+    }
+    out += itemBoldRow('NEW TOTAL AMOUNT', fixed2(f.grand + f.discount));
+    out += tightDash();
     out += LF;
   }
 
@@ -572,29 +637,39 @@ export async function printThermalReceiptDirect(
     const grossWt = num(e.gross_weight);
     const calcGross = displayNetWeight(e);
 
-    out += BOLD_ON;
-    out += wrap(`OLD ITEM ${idx + 1} : ${String(e.description || 'Gold Item').toUpperCase()}`)
-      .map((l) => l + LF)
-      .join('');
-    out += BOLD_OFF;
-    out += dashed();
+    // Purity name before the item name, same as new items: "916 - GOLD CHAIN"
+    const oldName = String(e.description || 'Gold Item').trim();
+    const oldPurityName = String(
+      (e as any).purity_name ?? (e as any).purity ?? ''
+    ).trim();
+    const oldTitle =
+      !oldPurityName || oldName.toLowerCase().startsWith(oldPurityName.toLowerCase())
+        ? oldName
+        : `${oldPurityName} - ${oldName}`;
 
+    out += BOLD_ON;
+    out += wrap(`OLD ITEM ${idx + 1} : ${oldTitle.toUpperCase()}`)
+      .map((l) => l + LF).join('');
+    out += BOLD_OFF;
+    // (no dashed() here)
     out += itemRow('Weight', fixed3(grossWt));
     if (dustStone > 0) {
       out += itemRow('Dust/Stone', fixed3(dustStone));
       out += itemRow('Gross Weight', fixed3(calcGross));
     }
     out += itemRow('Old Percentage', `* ${fixed2(purityPct)}%`);
-    out += tightDash();
     out += itemRow('Old Rate/Gm', `* ${plain(e.rate_per_gram)}`);
-    out += tightDash();
-    out += itemRow('Gross', fixed2(e.amount));
+    const oldGrossText = fixed2(e.amount);
+    out += amountDash(oldGrossText);
+    out += itemBoldRow('Gross', oldGrossText);
+    out += amountDash(oldGrossText);
     out += LF;
   });
-
+  
   if (f.exchangeItems.length > 0) {
     out += tightDash();
-    out += itemBoldRow('OLD TOTAL', fixed2(f.exchangeTotal));
+    out += itemBoldRow('OLD TOTAL AMOUNT', fixed2(f.exchangeTotal));
+    out += tightDash();
   }
 
   // -------------------------------------------------------
@@ -605,7 +680,7 @@ export async function printThermalReceiptDirect(
     out += dashed();
     out += boldSummaryRow('Discount', `-${fixed2(f.discount)}`);
   }
-  out += boldSummaryRow(
+  out += nettRow(
     f.netBillAmount < 0 ? 'Nett (C.R)' : 'Nett RS',
     fixed2(f.netBillAmount)
   );

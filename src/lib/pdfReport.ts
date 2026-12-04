@@ -143,7 +143,8 @@ const COLUMN_HEAD = `
       <th>LOC (Remarks)</th><th>Old Metal</th><th class="num">Old WT</th><th class="num">Paid Amount</th><th>Payment Mode</th>
     </tr>`;
 
-function lineRow(l: ReportLine): string {
+// span = how many rows this bill has (only used on the bill's first row)
+function lineRow(l: ReportLine, span: number): string {
   const paid =
     l.paid == null
       ? ''
@@ -151,24 +152,42 @@ function lineRow(l: ReportLine): string {
         ? `<span class="out">- ${inr(l.paid)}</span>`
         : inr(l.paid);
 
-  // bill number only
-  const billCell = l.firstOfBill
-    ? `<div class="bill">${esc(l.billNo)}</div>`
-    : `<div class="small">${esc(l.billNo)}</div>`;
+  // Bill No, Paid Amount and Payment Mode are drawn once per bill, spanning all its rows
+  const merged = l.firstOfBill
+    ? `<td rowspan="${span}" class="merged"><div class="bill">${esc(l.billNo)}</div></td>`
+    : '';
+  const tail = l.firstOfBill
+    ? `<td rowspan="${span}" class="num strong merged">${paid}</td>
+       <td rowspan="${span}" class="merged">${esc(l.payMode)}</td>`
+    : '';
 
+  // Column order: Metal | Bill No | Product | Weight | LOC | Old Metal | Old WT | Paid | Mode
   return `
     <tr class="${l.firstOfBill ? 'first' : ''}">
       <td>${esc(l.metal)}</td>
-      <td>${billCell}</td>
+      ${merged}
       <td>${esc(l.product) || '—'}</td>
       <td class="num">${esc(l.weight)}</td>
       <td>${esc(l.loc)}</td>
       <td>${esc(l.oldMetal)}</td>
       <td class="num">${esc(l.oldWeight)}</td>
-      <td class="num strong">${paid}</td>
-      <td>${esc(l.payMode)}</td>
+      ${tail}
     </tr>`;
 }
+
+// Count how many rows each bill has, then render with the right span
+function renderRows(rows: ReportLine[]): string {
+  return rows
+    .map((l, i) => {
+      let span = 1;
+      if (l.firstOfBill) {
+        while (i + span < rows.length && !rows[i + span].firstOfBill) span++;
+      }
+      return lineRow(l, span);
+    })
+    .join('');
+}
+
 
 function sectionHtml(report: FullReport, s: (typeof SECTIONS)[number]): string {
   const rows = report.lines.filter((l) => l.kind === s.kind);
@@ -182,7 +201,7 @@ function sectionHtml(report: FullReport, s: (typeof SECTIONS)[number]): string {
   return `
     <tr class="sectionRow"><td colspan="9" style="background:${s.color}">${esc(s.title)}</td></tr>
     ${COLUMN_HEAD}
-    ${rows.map(lineRow).join('')}
+       ${renderRows(rows)}
     <tr class="subtotal">
       <td colspan="3" class="num">${label}</td>
       <td class="num">${w3(wt)}</td>
@@ -284,7 +303,6 @@ col.cLoc { width: 15%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.c
                   <div class="company">${esc(shop.name)}</div>
                   ${addressLine ? `<div class="companyDetail">${addressLine}</div>` : ''}
                   ${contactLine ? `<div class="companyDetail">${contactLine}</div>` : ''}
-                  ${regLine ? `<div class="companyDetail">${regLine}</div>` : ''}
                 </div>
               </div>
               <div class="reportMeta">

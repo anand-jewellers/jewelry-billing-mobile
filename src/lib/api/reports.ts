@@ -97,12 +97,16 @@ interface SplitRow {
   amount: number;
 }
 
+export const REPORT_INVOICE_STATUSES = ['unpaid', 'partially_paid', 'paid'];
+
 export async function getSalesReport(range: ReportRange): Promise<ReportSummary> {
   const { data, error } = await supabase
     .from('invoices')
     .select(
       'id, invoice_number, invoice_date, grand_total, paid_amount, balance_amount, invoice_discount, payment_status, payment_mode, status, customer:customers(name), invoice_items(product_code, discount)'
     )
+    .in('status', REPORT_INVOICE_STATUSES)   // final bills only
+    .is('cancelled_at', null)                // skip cancelled / deleted bills
     .gte('invoice_date', range.fromDate)
     .lte('invoice_date', range.toDate)
     .order('invoice_date', { ascending: false });
@@ -224,7 +228,7 @@ export async function countRepairsInRange(range: ReportRange): Promise<number> {
     .select('id', { count: 'exact', head: true })
     .or(
       `and(created_at.gte.${fromIso},created_at.lte.${toIso}),` +
-        `and(delivered_at.gte.${fromIso},delivered_at.lte.${toIso})`
+      `and(delivered_at.gte.${fromIso},delivered_at.lte.${toIso})`
     );
   if (error) throw error;
   return count ?? 0;

@@ -1173,15 +1173,6 @@ function NewInvoiceScreenInner() {
     };
   }, [heldIdParam]);
 
-  // Opened from the dashboard "Scan & Bill" quick action:
-  // open the barcode scanner straight away once master data is ready.
-  useEffect(() => {
-    if (scanParam !== '1' || loadingMaster || readOnly) return;
-    setScannerOpen(true);
-    // clear the params so the scanner doesn't reopen on refocus / back
-    router.setParams({ scan: undefined, ts: undefined });
-  }, [scanParam, scanTs, loadingMaster, readOnly]);
-
 
   // =========================================================
   // Estimate: build once, use for both Print and WhatsApp share

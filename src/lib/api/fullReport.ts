@@ -17,6 +17,9 @@ import { getSalesReport, type ReportRange, type ReportSummary } from './reports'
 import { displayNetWeight } from '../exchangeGold';
 
 export type LineKind = 'inv' | 'rep' | 'ord' | 'cp';
+// Only finalized bills count in reports. Hold / draft / deleted / cancelled are excluded.
+// ⚠️ Change these to match the values actually stored in invoices.status.
+export const REPORT_INVOICE_STATUSES = ['final', 'completed'];
 
 export interface ReportLine {
     kind: LineKind;
@@ -236,6 +239,8 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
     };
 
     const lines: ReportLine[] = [];
+
+    
 
     // ------------------------------------------------------------------
     // ONE parallel round. Invoice details start as soon as the invoice ids

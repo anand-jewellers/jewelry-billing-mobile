@@ -31,6 +31,7 @@ import {
   COMMON_PURITIES,
   OLD_PERCENT_STEPS,
   SADHA_OLD_PERCENT,
+  SILVER_OLD_PERCENT,
   defaultOldPercentForPurity,
 } from '../../lib/exchangeGold';
 import type { ExchangeItem } from '../../types/invoices';
@@ -49,6 +50,7 @@ interface PurityOption {
 }
 
 const isSadhaName = (name: string) => /sadha/i.test(name);
+const isSilverName = (name: string) => /silver|925/i.test(name);
 
 interface Props {
   visible: boolean;
@@ -154,13 +156,22 @@ export function ExchangeGoldModal({
       return purities.map((p) => {
         const percent = Number((p as any).purity_percentage) || 0;
         const sadha = isSadhaName(p.name);
+        const metalIdOfRow = (p as any).metal_id ?? null;
+        const metalName = metals.find((m) => m.id === metalIdOfRow)?.name ?? '';
+        const silver = isSilverName(p.name) || /silver/i.test(metalName);
+
+        let defaultOld: number;
+        if (sadha) defaultOld = SADHA_OLD_PERCENT;
+        else if (silver) defaultOld = SILVER_OLD_PERCENT;
+        else defaultOld = defaultOldPercentForPurity(percent);
+
         return {
           key: p.id,
           dbId: p.id,
-          metalId: (p as any).metal_id ?? null,
+          metalId: metalIdOfRow,
           name: p.name,
           percent,
-          defaultOld: sadha ? SADHA_OLD_PERCENT : defaultOldPercentForPurity(percent),
+          defaultOld,
           isSadha: sadha,
         };
       });
@@ -174,7 +185,7 @@ export function ExchangeGoldModal({
       defaultOld: defaultOldPercentForPurity(p.percent),
       isSadha: false,
     }));
-  }, [purities]);
+  }, [purities, metals]);
 
   // Purities that belong to the chosen metal (if the purity rows carry a metal_id)
   const purityListFor = (mid: string) => {
@@ -192,6 +203,7 @@ export function ExchangeGoldModal({
   // Default purity for a list: the 916 / 91.6 / 22K one (never SADHA, which shares 91.6), else first
   const pickDefaultPurity = (list: PurityOption[]): PurityOption | null =>
     list.find((o) => !o.isSadha && /916|91\.6|22\s*k/i.test(o.name)) ??
+    list.find((o) => !o.isSadha && /925|92\.5/i.test(o.name)) ??
     list.find((o) => !o.isSadha && Math.abs(o.percent - 91.6) < 0.15) ??
     list.find((o) => !o.isSadha) ??
     list[0] ??
