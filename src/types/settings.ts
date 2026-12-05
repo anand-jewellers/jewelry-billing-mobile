@@ -109,6 +109,10 @@ export interface InvoiceSettings {
   show_value_added_charges: boolean;
   print_size: 'A4' | 'A5';                     // NEW
   a5_orientation: 'landscape' | 'portrait';    // NEW  (landscape = 210×148, portrait = 148×210)
+  show_header: boolean;
+  show_footer: boolean;
+  qr_image_url: string | null;
+  show_qr: boolean;
 }
 
 // Stone Name master, used on the product form (a product can have multiple

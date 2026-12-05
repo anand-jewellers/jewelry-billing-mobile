@@ -7,6 +7,42 @@ import { ToggleRow } from '../../../src/components/master';
 import { colors, spacing } from '../../../src/theme';
 import { getInvoiceSettings, updateInvoiceSettings } from '../../../src/lib/api/settings';
 import type { InvoiceSettings } from '../../../src/types/settings';
+import { Image, Platform } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { File } from 'expo-file-system';
+import { supabase } from '../../../src/lib/supabaseClient';
+import { compressImageUnder50KB } from '../../../src/lib/imageCompression';
+
+
+const QR_BUCKET = 'company-assets';
+
+async function uploadQrToStorage(localUri: string): Promise<string> {
+  // QR needs to stay sharp, so keep it larger than the logo
+  const small = await compressImageUnder50KB(localUri, {
+    startWidth: 500,
+    minWidth: 300,
+    maxBytes: 100 * 1024,
+  });
+
+  let bytes: Uint8Array;
+  if (Platform.OS === 'web') {
+    const res = await fetch(small.uri);
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } else {
+    bytes = await new File(small.uri).bytes();
+  }
+
+  const path = 'qr/invoice-qr.jpg';
+  const { error } = await supabase.storage
+    .from(QR_BUCKET)
+    .upload(path, bytes, { contentType: 'image/jpeg', upsert: true });
+  if (error) throw error;
+
+  const { data } = supabase.storage.from(QR_BUCKET).getPublicUrl(path);
+  return `${data.publicUrl}?v=${Date.now()}`;
+}
+
+
 
 const emptyForm: Omit<InvoiceSettings, 'id'> = {
   invoice_prefix: 'INV',
@@ -15,12 +51,16 @@ const emptyForm: Omit<InvoiceSettings, 'id'> = {
   invoice_footer: '',
   terms_and_conditions: '',
   show_logo: true,
+  show_header: true,   // NEW
+  show_footer: true,   // NEW
   show_huid: true,
   show_weight: true,
   show_making_charges: true,
   show_value_added_charges: true,
   print_size: 'A4',
   a5_orientation: 'landscape',
+  qr_image_url: null,
+  show_qr: true,
 };
 
 export default function InvoiceSettingsScreen() {
@@ -37,27 +77,45 @@ export default function InvoiceSettingsScreen() {
       .finally(() => setLoading(false));
   }, []);
 
+  const pickQr = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setError('Photo library permission was denied.');
+      return;
+    }
+    const r = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 1,
+    });
+    if (r.canceled || !r.assets?.[0]?.uri) return;
+    setError(null);
+    setSaved(false);
+    setForm((f) => ({ ...f, qr_image_url: r.assets[0].uri }));
+  };
+
+  const removeQr = () => setForm((f) => ({ ...f, qr_image_url: null }));
+
   const handleSave = async () => {
     setError(null);
     setSaved(false);
     setSaving(true);
     try {
-      await updateInvoiceSettings(form);
+      let qrUrl = form.qr_image_url;
+      if (qrUrl && /^(file:|content:|blob:|ph:)/.test(qrUrl)) {
+        qrUrl = await uploadQrToStorage(qrUrl);
+      }
+      const next = { ...form, qr_image_url: qrUrl };
+      await updateInvoiceSettings(next);
+      setForm(next);
       setSaved(true);
-    } catch {
+    } catch (e) {
+      console.error('Invoice settings save failed:', e);
       setError('Could not save. Check your connection and try again.');
     } finally {
       setSaving(false);
     }
   };
-
-  if (loading) {
-    return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.primary} />
-      </View>
-    );
-  }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: spacing.lg }}>
@@ -123,6 +181,8 @@ export default function InvoiceSettingsScreen() {
       <Card>
         <Text style={styles.sectionTitle}>Print Options</Text>
         <ToggleRow label="Show Logo" value={form.show_logo} onValueChange={(v) => setForm((f) => ({ ...f, show_logo: v }))} />
+        <ToggleRow label="Show Header" value={form.show_header} onValueChange={(v) => setForm((f) => ({ ...f, show_header: v }))} />
+        <ToggleRow label="Show Footer" value={form.show_footer} onValueChange={(v) => setForm((f) => ({ ...f, show_footer: v }))} />
         <ToggleRow label="Show HUID" value={form.show_huid} onValueChange={(v) => setForm((f) => ({ ...f, show_huid: v }))} />
         <ToggleRow label="Show Weight" value={form.show_weight} onValueChange={(v) => setForm((f) => ({ ...f, show_weight: v }))} />
         <ToggleRow
@@ -134,6 +194,34 @@ export default function InvoiceSettingsScreen() {
           label="Show Value Added Charges"
           value={form.show_value_added_charges}
           onValueChange={(v) => setForm((f) => ({ ...f, show_value_added_charges: v }))}
+        />
+      </Card>
+
+      <Card style={{ marginTop: spacing.lg }}>
+        <Text style={styles.sectionTitle}>Payment QR Code</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+          <View style={styles.qrBox}>
+            {form.qr_image_url ? (
+              <Image source={{ uri: form.qr_image_url }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
+            ) : (
+              <Text style={{ color: colors.textMuted, fontSize: 11 }}>No QR</Text>
+            )}
+          </View>
+          <View style={{ flex: 1, gap: spacing.sm }}>
+            <Pressable onPress={pickQr}>
+              <Text style={styles.linkText}>{form.qr_image_url ? 'Change QR Image' : 'Import QR Image'}</Text>
+            </Pressable>
+            {form.qr_image_url ? (
+              <Pressable onPress={removeQr}>
+                <Text style={[styles.linkText, { color: '#DC2626' }]}>Remove</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+        <ToggleRow
+          label="Print QR on bill"
+          value={form.show_qr}
+          onValueChange={(v) => setForm((f) => ({ ...f, show_qr: v }))}
         />
       </Card>
 
@@ -188,4 +276,6 @@ const styles = StyleSheet.create({
   error: { fontSize: 13, color: colors.error, marginBottom: spacing.md, textAlign: 'center' },
   success: { fontSize: 13, color: colors.success, marginBottom: spacing.md, textAlign: 'center' },
   sectionTitle: { fontSize: 13, fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.sm },
+  qrBox: { width: 90, height: 90, borderWidth: 1, borderColor: colors.border, borderRadius: 8, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#fff' },
+  linkText: { fontSize: 14, fontWeight: '700', color: colors.primary },
 });

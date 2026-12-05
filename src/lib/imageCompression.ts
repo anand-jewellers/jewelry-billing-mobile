@@ -12,13 +12,24 @@ export interface CompressedImage {
   quality: number;
 }
 
+export interface CompressOptions {
+  startWidth?: number; // default 900 (products)
+  minWidth?: number;   // default 200
+  maxBytes?: number;   // default 50 KB
+}
+
 function base64SizeInBytes(base64: string) {
   const padding = (base64.match(/=+$/) || [''])[0].length;
   return (base64.length * 3) / 4 - padding;
 }
 
-export async function compressImageUnder50KB(uri: string): Promise<CompressedImage> {
-  let width = 900;
+export async function compressImageUnder50KB(
+  uri: string,
+  opts: CompressOptions = {}
+): Promise<CompressedImage> {
+  const maxBytes = opts.maxBytes ?? MAX_BYTES;
+  const minWidth = opts.minWidth ?? MIN_WIDTH;
+  let width = opts.startWidth ?? 900;
   let quality = 0.7;
 
   let result = await ImageManipulator.manipulateAsync(uri, [{ resize: { width } }], {
@@ -29,10 +40,10 @@ export async function compressImageUnder50KB(uri: string): Promise<CompressedIma
   let sizeBytes = base64SizeInBytes(result.base64!);
 
   let attempts = 0;
-  while (sizeBytes > MAX_BYTES && attempts < 12) {
+  while (sizeBytes > maxBytes && attempts < 12) {
     if (quality > 0.35) {
       quality = Math.round((quality - 0.1) * 100) / 100;
-    } else if (width > MIN_WIDTH) {
+    } else if (width > minWidth) {
       width = Math.round(width * 0.8);
     } else {
       break;
@@ -47,7 +58,7 @@ export async function compressImageUnder50KB(uri: string): Promise<CompressedIma
     attempts += 1;
   }
 
-  if (sizeBytes > MAX_BYTES) {
+  if (sizeBytes > maxBytes) {
     console.warn(`Compressed image is still ${(sizeBytes / 1024).toFixed(1)} KB after ${attempts} attempts`);
   }
 

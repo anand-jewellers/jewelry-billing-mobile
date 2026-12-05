@@ -363,52 +363,42 @@ export async function getInvoiceById(invoiceId: string): Promise<InvoiceDetail> 
     .single();
   if (invErr) throw invErr;
 
-  const { data: items, error: itemsErr } = await supabase
-    .from('invoice_items')
-    .select('*, value_added_charges:invoice_item_value_added_charges(*)')
-    .eq('invoice_id', invoiceId)
-    .order('created_at', { ascending: true });
-  if (itemsErr) throw itemsErr;
-
-  const { data: charges, error: chargesErr } = await supabase
-    .from('invoice_charges')
-    .select('*')
-    .eq('invoice_id', invoiceId)
-    .order('created_at', { ascending: true });
-  if (chargesErr) throw chargesErr;
-
-  const { data: exchangeItems, error: exchangeErr } = await supabase
-    .from('invoice_exchange_items')
-    .select('*')
-    .eq('invoice_id', invoiceId)
-    .order('created_at', { ascending: true });
-
-  console.log('[getInvoiceById] invoiceId:', invoiceId);
-  console.log('[getInvoiceById] exchangeItems:', JSON.stringify(exchangeItems));
-  console.log('[getInvoiceById] exchangeErr:', exchangeErr);
-
-  if (exchangeErr) throw exchangeErr;
-
-  // Per-mode payment breakdown. If the table isn't available, this is
-  // wrapped instead of thrown, and the screen falls back to the single
-  // `payment_mode`/`paid_amount` fields.
-  let paymentSplits: PaymentSplitEntry[] = [];
-  try {
-    const { data: splitRows, error: splitsErr } = await supabase
+  const [itemsRes, chargesRes, exchangeRes, splitsRes] = await Promise.all([
+    supabase
+      .from('invoice_items')
+      .select('*, value_added_charges:invoice_item_value_added_charges(*)')
+      .eq('invoice_id', invoiceId)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('invoice_charges')
+      .select('*')
+      .eq('invoice_id', invoiceId)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('invoice_exchange_items')
+      .select('*')
+      .eq('invoice_id', invoiceId)
+      .order('created_at', { ascending: true }),
+    supabase
       .from('invoice_payment_splits')
       .select('id, payment_mode, amount, reference')
       .eq('invoice_id', invoiceId)
-      .order('created_at', { ascending: true });
-    if (splitsErr) throw splitsErr;
-    paymentSplits = (splitRows ?? []).map((r: any) => ({
-      id: r.id,
-      mode: r.payment_mode,
-      amount: r.amount,
-      reference: r.reference ?? null,
-    }));
-  } catch (e) {
-    console.warn('[getInvoiceById] invoice_payment_splits not available yet:', e);
-  }
+      .order('created_at', { ascending: true }),
+  ]);
+
+  if (itemsRes.error) throw itemsRes.error;
+  if (chargesRes.error) throw chargesRes.error;
+  if (exchangeRes.error) throw exchangeRes.error;
+
+  // If the splits table isn't available, fall back to the single payment_mode / paid_amount.
+  const paymentSplits: PaymentSplitEntry[] = splitsRes.error
+    ? []
+    : (splitsRes.data ?? []).map((r: any) => ({
+        id: r.id,
+        mode: r.payment_mode,
+        amount: r.amount,
+        reference: r.reference ?? null,
+      }));
 
   return {
     id: invoice.id,
@@ -426,13 +416,13 @@ export async function getInvoiceById(invoiceId: string): Promise<InvoiceDetail> 
     paid_amount: invoice.paid_amount,
     balance_amount: invoice.balance_amount,
     payment_status: invoice.payment_status,
-    payment_mode: (invoice.payment_mode ?? 'cash') as PaymentMode,   // NEW
+    payment_mode: (invoice.payment_mode ?? 'cash') as PaymentMode,
     status: invoice.status,
-    items: items ?? [],
-    charges: charges ?? [],
+    items: itemsRes.data ?? [],
+    charges: chargesRes.data ?? [],
     created_at: invoice.created_at,
     exchange_total: invoice.exchange_total ?? 0,
-    exchange_items: (exchangeItems ?? []) as ExchangeItemDetail[],
+    exchange_items: (exchangeRes.data ?? []) as ExchangeItemDetail[],
     payment_splits: paymentSplits,
     remark: invoice.remark ?? null,
   };

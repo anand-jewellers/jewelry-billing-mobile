@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import type { InvoiceDetail, InvoiceItemDetail, ExchangeItemDetail } from '../types/invoices';
 import type { CompanySettings } from '../types/settings';
 import { getInvoiceById } from './api/invoices';
-import { getCompanySettings, getInvoiceSettings } from './api/settings';
+import { getCompanySettings, getInvoiceSettings, listPurities } from './api/settings';
 import { displayNetWeight } from './exchangeGold';
 
 // ===========================================================
@@ -48,6 +48,38 @@ function metalAbbrev(name: string): string {
   if (n === 'platinum') return 'PLAT';
   return name || '';
 }
+
+
+// ---- Old gold: purity name + old % ----
+// Id -> name map (916, 18K, ...). Includes hidden purities so old bills still resolve.
+export async function loadPurityNameMap(): Promise<Record<string, string>> {
+  try {
+    const rows = await listPurities(undefined, true);
+    return Object.fromEntries(rows.map((p) => [p.id, p.name]));
+  } catch {
+    return {};
+  }
+}
+
+function exchangePurityName(e: any, names: Record<string, string> = {}): string {
+  const direct = String(e?.purity_name ?? e?.purity_label ?? '').trim();
+  if (direct) return direct;
+  if (e?.purity_id && names[e.purity_id]) return names[e.purity_id];
+  // Last resort for old rows: guess from the nominal percentage
+  const p = num(e?.purity_percent);
+  if (Math.abs(p - 91.6) < 0.05) return '916';
+  if (Math.abs(p - 75) < 0.05) return '18K';
+  if (Math.abs(p - 92.5) < 0.05) return '925';
+  return '';
+}
+
+// The "Old %" entered on the bill (70, 80, 100 ...).
+function exchangeOldPercent(e: any): number {
+  if (e?.old_percent != null) return num(e.old_percent);
+  const ded = num(e?.deduction_percent); // older rows only had the deduction
+  return ded > 0 ? round2(100 - ded) : 0;
+}
+
 
 // ===========================================================
 // Constants
@@ -114,6 +146,8 @@ export type A5Orientation = 'landscape' | 'portrait';
 
 interface InvoiceDisplayConfig {
   show_logo: boolean;
+  show_header: boolean;   // NEW
+  show_footer: boolean;   // NEW
   show_huid: boolean;
   show_weight: boolean;
   show_making_charges: boolean;
@@ -122,10 +156,15 @@ interface InvoiceDisplayConfig {
   terms_and_conditions: string | null;
   print_size: PrintSize;
   a5_orientation: A5Orientation;
+  purity_names: Record<string, string>;
+  show_qr: boolean;
+  qr_image_url: string | null;
 }
 
 const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
   show_logo: true,
+  show_header: true,   // NEW
+  show_footer: true,   // NEW
   show_huid: true,
   show_weight: true,
   show_making_charges: true,
@@ -134,6 +173,9 @@ const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
   terms_and_conditions: null,
   print_size: 'A4',
   a5_orientation: 'landscape',
+  purity_names: {},
+  show_qr: true,
+  qr_image_url: null,
 };
 
 interface PageSpec {
@@ -161,10 +203,11 @@ export function pdfSizeFromHtml(html: string): { width: number; height: number }
 }
 
 export interface PrintOptions {
-  showHeaderFooter: boolean;
+  showHeader?: boolean;
+  showFooter?: boolean;
 }
 
-const DEFAULT_PRINT_OPTIONS: PrintOptions = { showHeaderFooter: true };
+const DEFAULT_PRINT_OPTIONS: PrintOptions = {};
 
 // ===========================================================
 // Figures shared by the template
@@ -275,8 +318,8 @@ const PAY_MODES = [
   { id: 'cash', label: 'CASH' },
   { id: 'card', label: 'CARD' },
   { id: 'upi', label: 'UPI' },
-  { id: 'bank_transfer', label: 'NEFT' },
-  { id: 'cheque', label: 'CHEQUE' },
+  // { id: 'bank_transfer', label: 'NEFT' },
+  // { id: 'cheque', label: 'CHEQUE' },
 ];
 
 export function buildInvoiceHtml(
@@ -287,7 +330,9 @@ export function buildInvoiceHtml(
 ): string {
   const cfg = { ...DEFAULT_INVOICE_SETTINGS, ...display };
   const page = getPageSpec(cfg.print_size, cfg.a5_orientation);
-  const showHF = options.showHeaderFooter;
+  // Explicit option wins; otherwise follow Invoice Settings (default: show)
+  const showHeader = options.showHeader ?? cfg.show_header !== false;
+  const showFooter = options.showFooter ?? cfg.show_footer !== false;
   const f = slipFigures(invoice);
   const gst = isGstInvoice(invoice);
 
@@ -313,6 +358,13 @@ export function buildInvoiceHtml(
       }
       const taxable = round2(num(item.total) - num(item.tax_amount));
 
+      // "Ring - 916": item name followed by its purity name
+      const purityLabel = String(item.purity_name ?? '').trim();
+      const nameText =
+        purityLabel && !String(item.product_name ?? '').toLowerCase().includes(purityLabel.toLowerCase())
+          ? `${item.product_name} - ${purityLabel}`
+          : String(item.product_name ?? '');
+
       const huid = (item as any).huid as string | undefined;
       const huidLine = cfg.show_huid && huid ? `<div class="sub">HUID: ${esc(huid)}</div>` : '';
 
@@ -329,7 +381,7 @@ export function buildInvoiceHtml(
       return `
       <tr>
         <td class="c">${idx + 1}</td>
-        <td class="desc">${esc(item.product_name)}${qtyText}${huidLine}${diamondHtml}</td>
+                <td class="desc">${esc(nameText)}${qtyText}${huidLine}${diamondHtml}</td>
         ${cfg.show_weight ? `<td class="c">${fixed3(num(item.net_weight) * qty)}</td>` : ''}
                 ${cfg.show_value_added_charges ? `<td class="c">${vaPercent > 0 ? pctText(vaPercent) : EMPTY_CELL}</td>` : ''}
         <td class="c">${plain(rate)}</td>
@@ -367,44 +419,58 @@ export function buildInvoiceHtml(
   const purchaseBillNo =
     (invoice as any).exchange_bill_no ?? (f.exchangeItems[0] as any)?.purchase_bill_no ?? '';
 
+  // Old gold table widths (6 columns). Portrait A5 gets a narrower split.
+  const xw = portrait
+    ? { desc: 26, pur: 12, wt: 15, old: 12, rate: 15, amt: 20 }
+    : { desc: 30, pur: 12, wt: 14, old: 12, rate: 14, amt: 18 };
+
   const exchangeSection = f.exchangeItems.length > 0
     ? `
     <table class="items exchGrid">
       <colgroup>
-        <col style="width: 46%;" />
-        <col style="width: 18%;" />
-        <col style="width: 16%;" />
-        <col style="width: 20%;" />
+        <col style="width: ${xw.desc}%;" />
+        <col style="width: ${xw.pur}%;" />
+        <col style="width: ${xw.wt}%;" />
+        <col style="width: ${xw.old}%;" />
+        <col style="width: ${xw.rate}%;" />
+        <col style="width: ${xw.amt}%;" />
       </colgroup>
       <thead>
         <tr>
-          <th colspan="4" class="purchaseLabel">
+          <th colspan="6" class="purchaseLabel">
             OLD GOLD EXCHANGE ${purchaseBillNo ? `&nbsp;·&nbsp; Ref Bill No: ${esc(purchaseBillNo)}` : ''}
           </th>
         </tr>
         <tr>
           <th style="text-align: left; padding-left: 4px;">DESCRIPTION</th>
+          <th>PURITY</th>
           <th>NET WT</th>
+          <th>OLD %</th>
           <th>RATE</th>
           <th>AMOUNT</th>
         </tr>
       </thead>
       <tbody>
         ${f.exchangeItems
-      .map(
-        (e) => `
+      .map((e) => {
+        const x = e as any;
+        const purityName = exchangePurityName(x, cfg.purity_names);
+        const oldPct = exchangeOldPercent(x);
+        return `
           <tr>
             <td class="desc">${esc(e.description || 'Old Gold')}</td>
+            <td class="c">${purityName ? esc(purityName) : EMPTY_CELL}</td>
             <td class="c">${fixed3(displayNetWeight(e))}</td>
+            <td class="c">${oldPct > 0 ? pctText(oldPct) : EMPTY_CELL}</td>
             <td class="c">${plain(e.rate_per_gram)}</td>
             <td class="r">${fixed2(e.amount)}</td>
-          </tr>`
-      )
+          </tr>`;
+      })
       .join('')}
         <tr class="exchTotalRow">
-          <td class="r" style="font-weight: 700;">Exchange Total Weight:</td>
+          <td colspan="2" class="r" style="font-weight: 700;">Exchange Total Weight:</td>
           <td class="c" style="font-weight: 700;">${fixed3(f.exchangeNetWeight)}</td>
-          <td class="r" style="font-weight: 700;">Total:</td>
+          <td colspan="2" class="r" style="font-weight: 700;">Total:</td>
           <td class="r" style="font-weight: 700;">${fixed2(f.exchangeTotal)}</td>
         </tr>
       </tbody>
@@ -420,7 +486,7 @@ export function buildInvoiceHtml(
     .join(' &nbsp;·&nbsp; ');
 
   const hasLogo = !!(cfg.show_logo && shop.logoUrl);
-  const headerHtml = showHF
+  const headerHtml = showHeader
     ? `
         <div class="hdr ${hasLogo ? '' : 'noLogo'}">
       ${hasLogo ? `<img class="logo" src="${esc(shop.logoUrl)}" />` : ''}
@@ -432,6 +498,26 @@ export function buildInvoiceHtml(
       </div>
     </div>`
     : `<div style="height:${LETTERHEAD_SPACE_PX}px"></div>`;
+
+  // Thank-you box at the bottom. Uses the "Invoice Footer" text from Invoice
+  // Settings if one is set, otherwise a default note with the shop name.
+  const thanksText =
+    (cfg.invoice_footer || '').trim() ||
+    `Thank you for visiting`;
+
+  // Hidden when printing on letterhead (header and footer = No), same as the header.
+  // The spacer pushes the box to the bottom of the page.
+  const hasQr = !!(cfg.show_qr && cfg.qr_image_url);
+  const qrHtml = hasQr
+    ? `<div class="qrRow"><img class="qr" src="${esc(cfg.qr_image_url)}" /></div>`
+    : '';
+
+  // Spacer pushes QR + footer box to the bottom. QR sits above the footer box, on the left.
+  // The QR still prints when the footer is off (letterhead paper).
+  const footerHtml =
+    showFooter || hasQr
+      ? `<div class="grow"></div>${qrHtml}${showFooter ? `<div class="thanksBox">${esc(thanksText)}</div>` : ''}`
+      : '';
 
   const rateEntries = Array.from(
     new Map((invoice.items ?? []).map((i) => [i.metal_name, num(i.metal_rate)])).entries()
@@ -501,14 +587,14 @@ export function buildInvoiceHtml(
 
   const summaryRows = [
     sumRow('NEW TOTAL', fixed2(f.grand)),
-    f.exchangeTotal > 0 ? sumRow('Less: Old Gold', `-${fixed2(f.exchangeTotal)}`) : '',
-    sumRow(customerGetsMoney ? 'NETT (C.R)' : 'NET BILL AMOUNT', fixed2(f.netBillAmount), 'strong'),
-    !customerGetsMoney && advanceTotal > 0 ? sumRow('Less: Advance', `-${fixed2(advanceTotal)}`) : '',
-    !customerGetsMoney && chitTotal > 0 ? sumRow('Less: Chit Fund', `-${fixed2(chitTotal)}`) : '',
-    !customerGetsMoney && prepaidTotal > 0 ? sumRow('AMOUNT TO PAY', fixed2(amountToPay), 'strong') : '',
-    receivedTotal > 0 ? sumRow('Received', fixed2(receivedTotal)) : '',
+    f.exchangeTotal > 0 ? sumRow('OLD GOLD TOTAL', `-${fixed2(f.exchangeTotal)}`) : '',
+    sumRow(customerGetsMoney ? 'NETT (C.R)' : 'NET BILL AMOUNT', fixed2(f.netBillAmount)),
+    !customerGetsMoney && advanceTotal > 0 ? sumRow('ADVANCE', `-${fixed2(advanceTotal)}`) : '',
+    !customerGetsMoney && chitTotal > 0 ? sumRow('CHIT FUND', `-${fixed2(chitTotal)}`) : '',
+    !customerGetsMoney && prepaidTotal > 0 ? sumRow('AMOUNT TO PAY', fixed2(amountToPay)) : '',
+    receivedTotal > 0 ? sumRow('RECEIVED', fixed2(receivedTotal)) : '',
     !customerGetsMoney
-      ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : 'strong')
+      ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : '')
       : '',
     payout > 0 ? sumRow('PAY TO CUSTOMER', fixed2(payout), 'strong due') : '',
   ].join('');
@@ -522,9 +608,10 @@ export function buildInvoiceHtml(
       @page { size: ${page.css}; margin: 0; }
       * { box-sizing: border-box; }
             html { margin: 0; padding: 0; }
-      body { margin: 0; padding: 24px 36px; font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; ${page.key === 'a4' ? '' : `width: ${page.wMm}mm; max-width: ${page.wMm}mm; overflow-x: hidden;`} }
-            .hdr { position: relative; display: flex; align-items: center; justify-content: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 14px; text-align: center; min-height: 64px; }
-      .logo { position: absolute; left: 0; top: 0; width: 64px; height: 64px; object-fit: contain; }
+            body { margin: 0; padding: 24px 36px; font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; display: flex; flex-direction: column; min-height: 99vh; ${page.key === 'a4' ? '' : `width: ${page.wMm}mm; max-width: ${page.wMm}mm; overflow-x: hidden;`} }
+      .grow { flex: 1 0 14px; }
+                      .hdr { position: relative; display: flex; align-items: center; justify-content: center; border: 1.5px solid #000; padding: 8px 10px; margin-bottom: 10px; text-align: center; min-height: 80px; }
+      .logo { position: absolute; left: 8px; top: 8px; width: 64px; height: 64px; object-fit: contain; }
       .hdrText { flex: 1; padding: 0 76px; }
       .hdr.noLogo .hdrText { padding: 0; }
       .company { font-size: 28px; font-weight: 700; line-height: 1.15; }
@@ -573,6 +660,10 @@ export function buildInvoiceHtml(
       table.sum tr.due td { color: #b00020; }
       .terms { margin-top: 24px; font-size: 10.5px; border-top: 1px solid #999; padding-top: 8px; white-space: pre-line; }
       .footer { margin-top: 16px; font-size: 11px; text-align: center; border-top: 1px solid #999; padding-top: 10px; white-space: pre-line; }
+                  .thanksBox { margin-top: 0; border: 1.5px solid #000; padding: 8px 12px; text-align: center; font-size: 13px; font-weight: 700; white-space: pre-line; page-break-inside: avoid; }
+                        .qrRow { display: flex; justify-content: flex-start; margin-bottom: 6px; page-break-inside: avoid; }
+      .qr { width: 90px; height: 90px; object-fit: contain; }
+      .a5l .qr, .a5p .qr { width: 70px; height: 70px; }
 
       /* Never split a row / block across pages, repeat the header on a new page */
       table.items tr { page-break-inside: avoid; }
@@ -585,12 +676,17 @@ export function buildInvoiceHtml(
             .a5l { padding: 7mm 10mm; }
       .a5l table.items th, .a5l table.items td { font-size: 11.5px; padding: 3px 1px; }
       .a5l .company { font-size: 18px; }
+            .a5l .hdr { padding: 6px 8px; margin-bottom: 8px; min-height: 66px; }
+      .a5l .logo { left: 6px; top: 6px; width: 54px; height: 54px; }
+      .a5l .hdrText { padding: 0 62px; }
       .a5l .payDash { margin-top: 16px; }
+                  .a5l .thanksBox { padding: 5px 10px; font-size: 11.5px; }
 
       /* ---------- A5 portrait (148 x 210 mm) - narrower, smaller type ---------- */
       .a5p { padding: 16px 20px; font-size: 11px; }
-      .a5p .hdr { gap: 8px; padding-bottom: 6px; margin-bottom: 8px; }
-      .a5p .logo { width: 60px; height: 60px; margin-left: 20px; margin-top: -4px; }
+            .a5p .hdr { padding: 6px 8px; margin-bottom: 8px; min-height: 66px; }
+      .a5p .logo { left: 6px; top: 6px; width: 54px; height: 54px; margin: 0; }
+      .a5p .hdrText { padding: 0 62px; }
       .a5p .company { font-size: 16px; }
       .a5p .companyDetail { font-size: 11.5px; }
       .a5p .custName { font-size: 12px; }
@@ -608,6 +704,7 @@ export function buildInvoiceHtml(
       .a5p .modes { gap: 6px 12px; }
       .a5p .modeLabel, .a5p .modeAmt { font-size: 11px; }
       .a5p .modeAmt { margin-top: 6px; }
+             .a5p .thanksBox { padding: 5px 8px; font-size: 10.5px; }
 
       /* Never let text spill out of a cell */
       table.items td, table.items th { overflow-wrap: anywhere; word-break: break-word; }
@@ -658,6 +755,8 @@ export function buildInvoiceHtml(
       <table class="sum">${summaryRows}</table>
     </div>
 
+     ${footerHtml}
+
   </body>
   </html>`;
 }
@@ -670,27 +769,35 @@ async function loadInvoiceHtml(
   invoiceId: string,
   options: PrintOptions
 ): Promise<{ html: string; invoiceNumber: string }> {
-  const [invoice, companySettings, invoiceSettings] = await Promise.all([
+  const [invoice, companySettings, invoiceSettings, purityNames] = await Promise.all([
     getInvoiceById(invoiceId),
     getCompanySettings(),
     getInvoiceSettings().catch(() => null),
+    loadPurityNameMap(),
   ]);
 
   const shop = companyToShopDetails(companySettings);
 
-  const display = invoiceSettings
-    ? {
-      show_logo: invoiceSettings.show_logo,
-      show_huid: invoiceSettings.show_huid,
-      show_weight: invoiceSettings.show_weight,
-      show_making_charges: invoiceSettings.show_making_charges,
-      show_value_added_charges: invoiceSettings.show_value_added_charges,
-      invoice_footer: invoiceSettings.invoice_footer,
-      terms_and_conditions: invoiceSettings.terms_and_conditions,
-      print_size: invoiceSettings.print_size ?? 'A4',
-      a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
-    }
-    : {};
+  const display = {
+    ...(invoiceSettings
+      ? {
+        show_logo: invoiceSettings.show_logo,
+        show_header: invoiceSettings.show_header ?? true,   // NEW
+        show_footer: invoiceSettings.show_footer ?? true,   // NEW
+        show_huid: invoiceSettings.show_huid,
+        show_weight: invoiceSettings.show_weight,
+        show_making_charges: invoiceSettings.show_making_charges,
+        show_value_added_charges: invoiceSettings.show_value_added_charges,
+        invoice_footer: invoiceSettings.invoice_footer,
+        terms_and_conditions: invoiceSettings.terms_and_conditions,
+        print_size: invoiceSettings.print_size ?? 'A4',
+        a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
+        show_qr: invoiceSettings.show_qr ?? true,
+        qr_image_url: invoiceSettings.qr_image_url ?? null,
+      }
+      : {}),
+    purity_names: purityNames,
+  };
 
   const html = buildInvoiceHtml(invoice, shop, display, options);
 
@@ -763,37 +870,54 @@ export async function sharePdfFromHtml(
   }
 }
 
-let printInFlight = false;
+let lastPrintStart = 0;
+
+// 'share' = open the share sheet with the exact-size PDF (default, no crash).
+// 'html'  = old system print dialog from the HTML (does not use the PDF file).
+// const ANDROID_PRINT_MODE: 'share' | 'html' = 'share';
+
+// Keeps the most recent rendered PDF so the print tap doesn't re-render it.
+let lastPdfHtml: string | null = null;
+let lastPdfPromise: Promise<string> | null = null;
+
+export function prepareHtmlPdf(html: string): Promise<string> {
+  if (lastPdfHtml === html && lastPdfPromise) return lastPdfPromise;
+  lastPdfHtml = html;
+  const { width, height } = pdfSizeFromHtml(html);
+  const p = import('expo-print')
+    .then((Print) => Print.printToFileAsync({ html, width, height }))
+    .then((r) => r.uri);
+  lastPdfPromise = p;
+  p.catch(() => {
+    if (lastPdfPromise === p) { lastPdfHtml = null; lastPdfPromise = null; }
+  });
+  return p;
+}
 
 export async function printHtml(html: string, _variant: 'a4' = 'a4'): Promise<void> {
   // ---------------- Native (Android / iOS) ----------------
   if (Platform.OS !== 'web') {
-    if (printInFlight) return; // ignore double taps
-    printInFlight = true;
+    // Ignore only quick double taps, never block forever
+    const now = Date.now();
+    if (now - lastPrintStart < 3000) return;
+    lastPrintStart = now;
+
+    const Print = await import('expo-print');
+
     try {
-      const Print = await import('expo-print');
-      const { width, height } = pdfSizeFromHtml(html);
-
-      // Render a PDF at the exact page size first, then print THAT file.
-      // printAsync({ html }) ignores @page on many devices and prints on A4,
-      // which is what made the A5 layout overlap / get clipped.
-      const { uri } = await Print.printToFileAsync({ html, width, height });
-
-      try {
+      if (Platform.OS === 'ios') {
+        // iOS can print the exact-size PDF file
+        const uri = await prepareHtmlPdf(html);
         await Print.printAsync({ uri });
-      } catch (e: any) {
-        // Android can get stuck with a print request that never completed.
-        // Fall back to the share sheet, which has no such lock.
-        if (!String(e?.message ?? '').includes('already in progress')) throw e;
-        const Sharing = await import('expo-sharing');
-        await Sharing.shareAsync(uri, {
-          mimeType: 'application/pdf',
-          UTI: 'com.adobe.pdf',
-          dialogTitle: 'Print / Save invoice',
-        });
+      } else {
+        // Android: open the system print dialog straight from the HTML.
+        // (printAsync with a PDF uri crashes on Android.)
+        await Print.printAsync({ html });
       }
-    } finally {
-      printInFlight = false;
+    } catch (e: any) {
+      // A print dialog is already open: ignore the extra tap
+      if (String(e?.message ?? '').includes('already in progress')) return;
+      throw e;
     }
     return;
   }

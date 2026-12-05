@@ -1544,15 +1544,13 @@ function NewInvoiceScreenInner() {
         }
       }
 
+      // AFTER — paid-now amount and mode are optional. Leave both empty = full balance stays due.
       if (paymentChoice === 'part') {
-        if (!partMode) {
+        // If the cashier DID type an amount, a mode is needed, otherwise that money
+        // would silently vanish from the splits.
+        if (partPaid > 0 && !partMode) {
           setErrorTitle('Payment mode required');
-          setErrorMessage('Please select the payment mode for the amount paid now.');
-          return;
-        }
-        if (partPaid <= 0) {
-          setErrorTitle('Amount required');
-          setErrorMessage('Enter the amount paid now for the part payment.');
+          setErrorMessage('Select the payment mode for the amount paid now, or clear the amount.');
           return;
         }
         if (partPaid > amountDueNow + 0.01) {
@@ -1561,13 +1559,6 @@ function NewInvoiceScreenInner() {
           return;
         }
       }
-    }
-
-    // A due amount needs a customer to collect it from
-    if (creditAmount > 0 && (!customerName.trim() || customerPhone.trim().length < 10)) {
-      setErrorTitle('Customer required for due amount');
-      setErrorMessage('Enter the customer name and a valid phone number when an amount is left due.');
-      return;
     }
 
     const splitsToSave = buildSplits();

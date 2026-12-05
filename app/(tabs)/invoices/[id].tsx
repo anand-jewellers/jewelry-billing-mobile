@@ -10,10 +10,10 @@ import { getInvoiceById } from '../../../src/lib/api/invoices';
 import { getCompanySettings, getInvoiceSettings } from '../../../src/lib/api/settings';
 import {
   buildInvoiceHtml,
-  // buildThermalReceiptHtml,
   companyToShopDetails,
+  loadPurityNameMap,
+  prepareHtmlPdf,
   printHtml,
-  printInvoice,
   sharePdfFromHtml,
   type ShopDetails,
 } from '../../../src/lib/invoicePdf';
@@ -25,7 +25,7 @@ import {
   preloadHtml2PdfWeb,
 } from '../../../src/lib/whatsappShare';
 import type { InvoiceDetail } from '../../../src/types/invoices';
-import { HeaderFooterModal } from '../../../src/components/invoice/HeaderFooterModal';
+// import { HeaderFooterModal } from '../../../src/components/invoice/HeaderFooterModal';
 import { displayNetWeight } from '../../../src/lib/exchangeGold';
 // import { getSavedPrinter } from '../../../src/lib/thermalPrint/printerStore';
 import { getConnectedPrinter, disconnectActive } from '../../../src/lib/thermalPrint/printerService';
@@ -79,7 +79,8 @@ export default function InvoiceDetailScreen() {
   const [waSharing, setWaSharing] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [printingReceipt, setPrintingReceipt] = useState(false);
-  const [printModalOpen, setPrintModalOpen] = useState(false);
+  // const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [purityNames, setPurityNames] = useState<Record<string, string>>({});
 
   // Web: load the PDF library early so the share tap stays within the browser's user-gesture window
   useEffect(() => {
@@ -92,14 +93,18 @@ export default function InvoiceDetailScreen() {
       getInvoiceById(id),
       getCompanySettings(),
       getInvoiceSettings().catch(() => null),
+      loadPurityNameMap(),
     ])
-      .then(([invoiceData, companySettings, invoiceSettings]) => {
+      .then(([invoiceData, companySettings, invoiceSettings, names]) => {
+        setPurityNames(names);
         setInvoice(invoiceData);
         setShop(companyToShopDetails(companySettings));
         setReviewUrl(reviewUrlFromCompany(companySettings));
         if (invoiceSettings) {
           setDisplayConfig({
             show_logo: invoiceSettings.show_logo,
+            show_header: invoiceSettings.show_header ?? true,
+            show_footer: invoiceSettings.show_footer ?? true,
             show_huid: invoiceSettings.show_huid,
             show_weight: invoiceSettings.show_weight,
             show_making_charges: invoiceSettings.show_making_charges,
@@ -108,6 +113,8 @@ export default function InvoiceDetailScreen() {
             terms_and_conditions: invoiceSettings.terms_and_conditions,
             print_size: invoiceSettings.print_size ?? 'A4',
             a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
+            show_qr: invoiceSettings.show_qr ?? true,
+            qr_image_url: invoiceSettings.qr_image_url ?? null,
           });
         }
       })
@@ -115,17 +122,19 @@ export default function InvoiceDetailScreen() {
       .finally(() => setLoading(false));
   }, [id]);
 
-  // Single share button: sends the invoice PDF + thank-you note + Google
-  // review link as ONE WhatsApp message (PDF with the note as its caption).
-  //  - Native: react-native-share straight into the customer's WhatsApp chat.
-  //  - Web: browser share sheet with the PDF attached; if the browser can't
-  //    share files, the PDF is downloaded and WhatsApp opens with the note.
-  //  - Expo Go / WhatsApp missing: clipboard + normal share sheet.
+
+  useEffect(() => {
+    if (!invoice || !shop || Platform.OS === 'web') return;
+    const html = buildInvoiceHtml(invoice, shop, { ...displayConfig, purity_names: purityNames });
+    prepareHtmlPdf(html).catch(() => { });
+  }, [invoice, shop, displayConfig, purityNames]);
+
+
   const handleWhatsAppShare = async () => {
     if (!invoice || waSharing) return;
     setWaSharing(true);
     try {
-      const html = buildInvoiceHtml(invoice, shop, displayConfig);
+      const html = buildInvoiceHtml(invoice, shop, { ...displayConfig, purity_names: purityNames });
       await shareInvoiceOnWhatsApp({
         invoice,
         shopName: shop?.name ?? null,
@@ -133,7 +142,6 @@ export default function InvoiceDetailScreen() {
         getPdfUri: () => createInvoicePdfFile(html, invoice.invoice_number),
         getPdfBlob: () => createInvoicePdfBlobWeb(html),
         sharePdfFallback: async () => {
-          // Last resort on web: open the print dialog.
           if (Platform.OS === 'web') {
             await printHtml(html);
             return;
@@ -150,12 +158,12 @@ export default function InvoiceDetailScreen() {
 
   // Print A4: the button opens the "Do you want header and footer?" popup.
   //   Yes -> header + footer printed, No -> neither, X -> nothing is printed.
-  const runPrintA4 = async (showHeaderFooter: boolean) => {
-    setPrintModalOpen(false);
-    if (!id || printing) return;
+  const handlePrintA4 = async () => {
+    if (!invoice || printing) return;
     setPrinting(true);
     try {
-      await printInvoice(id, 'a4', { showHeaderFooter });
+      const html = buildInvoiceHtml(invoice, shop, { ...displayConfig, purity_names: purityNames });
+      await printHtml(html);
     } catch (e: any) {
       Alert.alert('Could not generate PDF', e?.message ?? 'Unknown error');
     } finally {
@@ -424,31 +432,31 @@ export default function InvoiceDetailScreen() {
         <View style={styles.footerRow}>
           <Pressable
             style={[styles.footerBtn, printing && styles.footerBtnDisabled]}
-            onPress={() => setPrintModalOpen(true)}
+            onPress={handlePrintA4}
             disabled={printing}
           >
             <Printer size={18} color="#fff" />
-            <Text style={styles.footerBtnText}>Print A4</Text>
+            <Text style={styles.footerBtnText}>Final Bill</Text>
           </Pressable>
           <Pressable
             style={[styles.footerBtn, printingReceipt && styles.footerBtnDisabled]}
             onPress={handleThermalPrint}
             disabled={printingReceipt}
           >
-            <Receipt size={18} color="#fff" />
+            <Printer size={18} color="#fff" />
             <Text style={styles.footerBtnText}>
-              {printingReceipt ? 'Printing…' : 'Print Receipt'}
+              {printingReceipt ? 'Printing…' : 'Thermal Bill'}
             </Text>
           </Pressable>
         </View>
       </View>
 
-      <HeaderFooterModal
+      {/* <HeaderFooterModal
         visible={printModalOpen}
         onYes={() => runPrintA4(true)}
         onNo={() => runPrintA4(false)}
         onClose={() => setPrintModalOpen(false)}
-      />
+      /> */}
     </View>
   );
 }
