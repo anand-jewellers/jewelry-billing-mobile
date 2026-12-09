@@ -32,6 +32,12 @@ export interface CreateRepairInput {
   remarks: string;
 }
 
+export interface PayPart {
+  mode: string;   // raw key: 'cash', 'upi', ...
+  label: string;  // 'Cash', 'UPI', ...
+  amount: number;
+}
+
 // numeric columns can come back as strings, so normalise them
 function normalize(r: any): RepairOrder {
   return {

@@ -165,6 +165,7 @@ export const PAGE_REGISTRY = [
   { key: 'invoices.new_invoice', label: 'New Invoice', group: 'Invoices' },
   { key: 'invoices.repair', label: 'Repair / Service', group: 'Invoices' },
   { key: 'invoices.cash_purchase', label: 'Cash Purchase', group: 'Invoices' },
+  { key: 'invoices.edit', label: 'Edit Invoice', group: 'invoices' },
 
   { key: 'customers', label: 'Customers', group: 'Main' },
   { key: 'settings', label: 'Settings (menu)', group: 'Main' },

@@ -3,8 +3,14 @@
 import { Platform } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing'; // run: npx expo install expo-sharing
-import type { ReportRange, ReportSummary } from './api/reports';
-import { getFullReport, type FullReport, type LineKind, type ReportLine } from './api/fullReport';
+import {
+  getFullReport,
+  type ReportRange,
+  type ReportSummary,
+  type FullReport,
+  type LineKind,
+  type ReportLine,
+} from './api/reports';
 import { getCompanySettings } from './api/settings';
 import { companyToShopDetails, ShopDetails } from './invoicePdf';
 
@@ -114,6 +120,9 @@ function inr(n: number): string {
   return `Rs. ${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 }
 
+// plain amount without "Rs." (used inside the Payment Mode cell)
+const amt = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
 function esc(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -126,17 +135,94 @@ function shopAddressLine(shop: ShopDetails): string {
   return [shop.address, shop.city, shop.state, shop.pincode].filter(Boolean).map(esc).join(', ');
 }
 
-const SECTIONS: { kind: LineKind; title: string; color: string }[] = [
-  { kind: 'inv', title: 'Invoices (INV)', color: '#1a2a5e' },
-  { kind: 'rep', title: 'Repairs / Service (REP)', color: '#b45309' },
-  { kind: 'ord', title: 'Customer Orders (ORD)', color: '#6d28d9' },
-  { kind: 'cp', title: 'Cash Purchases - old gold / silver (CP)', color: '#b91c1c' },
+const SECTIONS: { kind: LineKind; title: string; color: string; newTitle: string; oldTitle: string }[] = [
+  { kind: 'inv', title: 'Invoices (INV)', color: '#1a2a5e', newTitle: 'New weight sold', oldTitle: 'Old weight received (exchange)' },
+  { kind: 'rep', title: 'Repairs / Service (REP)', color: '#b45309', newTitle: 'Repair item weight', oldTitle: '' },
+  { kind: 'ord', title: 'Customer Orders (ORD)', color: '#6d28d9', newTitle: 'Ordered weight', oldTitle: '' },
+  { kind: 'cp', title: 'Cash Purchases - old gold / silver (CP)', color: '#b91c1c', newTitle: '', oldTitle: 'Old gold / silver bought' },
 ];
 
 const sumOf = (rows: ReportLine[], f: (l: ReportLine) => number) => rows.reduce((a, l) => a + f(l), 0);
 const w3 = (n: number) => (n > 0 ? `${Number(n.toFixed(3))} g` : '');
 
-// Column names, shown under every section title
+/** Total amount per payment mode for a set of rows, biggest first. */
+const MODE_ORDER = ['cash', 'upi', 'card', 'bank_transfer', 'cheque', 'chit_fund', 'advance', 'credit'];
+const modeRank = (m: string) => {
+  const i = MODE_ORDER.indexOf(m);
+  return i < 0 ? 99 : i;
+};
+
+// "chit_fund" -> "Chit Fund", "credit" -> "Credit" ("Cash", "UPI" stay as they are)
+function prettyMode(label: string): string {
+  if (!label.includes('_') && label !== label.toLowerCase()) return label;
+  return label
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Total amount per payment mode for a set of rows, in a fixed order. */
+function sumByMode(rows: ReportLine[]): { mode: string; label: string; amount: number }[] {
+  const m = new Map<string, { label: string; amount: number }>();
+  for (const l of rows) {
+    for (const p of l.payParts) {
+      const cur = m.get(p.mode) ?? { label: prettyMode(p.label), amount: 0 };
+      cur.amount += p.amount;
+      m.set(p.mode, cur);
+    }
+  }
+  return Array.from(m.entries())
+    .map(([mode, v]) => ({ mode, ...v }))
+    .sort((a, b) => modeRank(a.mode) - modeRank(b.mode) || b.amount - a.amount);
+}
+
+// Gold / Silver / Other, from text like "Gold", "Gold 916", "Old gold", "Silver"
+function metalGroup(text: string): string {
+  const t = text.toLowerCase();
+  if (t.includes('silver')) return 'Silver';
+  if (t.includes('gold')) return 'Gold';
+  return 'Other';
+}
+
+function weightsByMetal(
+  rows: ReportLine[],
+  metalOf: (l: ReportLine) => string,
+  wtOf: (l: ReportLine) => number
+): [string, number][] {
+  const m = new Map<string, number>();
+  for (const l of rows) {
+    const wt = wtOf(l);
+    if (wt <= 0) continue;
+    const g = metalGroup(metalOf(l));
+    m.set(g, (m.get(g) ?? 0) + wt);
+  }
+  return ['Gold', 'Silver', 'Other']
+    .filter((g) => m.has(g))
+    .map((g) => [g, m.get(g)!] as [string, number]);
+}
+
+const wtText = (n: number) => `${Number(n.toFixed(3))} g`;
+
+function weightBlock(title: string, entries: [string, number][]): string {
+  if (!title || !entries.length) return '';
+  const total = entries.reduce((a, [, v]) => a + v, 0);
+  return (
+    `<div class="sumSub">${esc(title)}</div>` +
+    entries.map(([m, v]) => `<div class="sumLine"><span>${esc(m)}</span><span>${wtText(v)}</span></div>`).join('') +
+    (entries.length > 1
+      ? `<div class="sumLine sumStrong"><span>Total</span><span>${wtText(total)}</span></div>`
+      : '')
+  );
+}
+
+// Column widths, shared by every section table
+const COLGROUP = `
+        <colgroup>
+          <col class="cMetal" /><col class="cBill" /><col class="cProd" /><col class="cWt" />
+          <col class="cLoc" /><col class="cOld" /><col class="cOldWt" /><col class="cPaid" /><col class="cMode" />
+        </colgroup>`;
+
+// Column names. Each section table has this in its <thead>, so it sits directly
+// below the section title and repeats on every page the section continues onto.
 const COLUMN_HEAD = `
     <tr class="colHead">
       <th>Metal</th><th>Bill No</th><th>Product Name</th><th class="num">Weight</th>
@@ -156,9 +242,15 @@ function lineRow(l: ReportLine, span: number): string {
   const merged = l.firstOfBill
     ? `<td rowspan="${span}" class="merged"><div class="bill">${esc(l.billNo)}</div></td>`
     : '';
+
+  // e.g. "Cash: 5,000" / "UPI: 3,000" (falls back to the plain mode text)
+  const modeCell = l.payParts.length
+    ? l.payParts.map((p) => `<div>${esc(prettyMode(p.label))}: ${amt(p.amount)}</div>`).join('')
+    : esc(l.payMode);
+
   const tail = l.firstOfBill
     ? `<td rowspan="${span}" class="num strong merged">${paid}</td>
-       <td rowspan="${span}" class="merged">${esc(l.payMode)}</td>`
+       <td rowspan="${span}" class="merged">${modeCell}</td>`
     : '';
 
   // Column order: Metal | Bill No | Product | Weight | LOC | Old Metal | Old WT | Paid | Mode
@@ -188,29 +280,85 @@ function renderRows(rows: ReportLine[]): string {
     .join('');
 }
 
-
+// One section = its own title bar + its own table (column header in <thead>)
 function sectionHtml(report: FullReport, s: (typeof SECTIONS)[number]): string {
   const rows = report.lines.filter((l) => l.kind === s.kind);
   if (!rows.length) return '';
 
+  const isOut = s.kind === 'cp';
   const sum = sumOf(rows, (l) => l.paid ?? 0);
-  const wt = sumOf(rows, (l) => l.weightNum);
-  const oldWt = sumOf(rows, (l) => l.oldWeightNum);
-  const label = s.kind === 'cp' ? 'Total paid out' : 'Total received';
+  const money = (n: number) => (isOut ? `<span class="out">- ${inr(n)}</span>` : inr(n));
+
+  // ---- weights (Gold / Silver separate) ----
+  const newW = weightBlock(s.newTitle, weightsByMetal(rows, (l) => l.metal, (l) => l.weightNum));
+  const oldW = weightBlock(s.oldTitle, weightsByMetal(rows, (l) => l.oldMetal, (l) => l.oldWeightNum));
+  const weightBox =
+    newW || oldW
+      ? `<div class="sumBox"><div class="sumHead" style="background:${s.color}">Weight summary</div>${newW}${oldW}</div>`
+      : '';
+
+  // ---- payments (credit = balance owed, not money received) ----
+  const modes = sumByMode(rows);
+  const credit = modes.find((m) => m.mode === 'credit');
+  const received = modes.filter((m) => m.mode !== 'credit');
+  const modeSum = received.reduce((a, m) => a + m.amount, 0);
+  const diff = sum - modeSum;
+
+  const payBox = `
+    <div class="sumBox">
+      <div class="sumHead" style="background:${s.color}">Payment summary</div>
+      ${received
+      .map((m) => `<div class="sumLine"><span>${esc(m.label)}</span><span>${money(m.amount)}</span></div>`)
+      .join('')}
+      <div class="sumLine sumTotal"><span>${isOut ? 'Total paid out' : 'Total received'}</span><span>${money(sum)}</span></div>
+      ${credit ? `<div class="sumLine sumNote"><span>Credit (balance, not received)</span><span>${inr(credit.amount)}</span></div>` : ''}
+    </div>`;
 
   return `
-    <tr class="sectionRow"><td colspan="9" style="background:${s.color}">${esc(s.title)}</td></tr>
-    ${COLUMN_HEAD}
-       ${renderRows(rows)}
-    <tr class="subtotal">
-      <td colspan="3" class="num">${label}</td>
-      <td class="num">${w3(wt)}</td>
-      <td></td>
-      <td></td>
-      <td class="num">${w3(oldWt)}</td>
-      <td class="num">${s.kind === 'cp' ? `<span class="out">- ${inr(sum)}</span>` : inr(sum)}</td>
-      <td></td>
-    </tr>`;
+    <div class="secTitle" style="background:${s.color}">${esc(s.title)}</div>
+    <table class="data">
+      ${COLGROUP}
+      <thead>
+        ${COLUMN_HEAD}
+      </thead>
+      <tbody>
+        ${renderRows(rows)}
+        <tr class="summaryRow"><td colspan="9">
+          <div class="sumGrid">${weightBox}${payBox}</div>
+        </td></tr>
+      </tbody>
+    </table>`;
+}
+
+// Overall table at the very bottom: Received / Paid out / Net for every payment mode
+function modeSummaryHtml(report: FullReport): string {
+  const received = sumByMode(report.lines.filter((l) => l.flow === 'in')).filter((m) => m.mode !== 'credit');
+  const paidOut = sumByMode(report.lines.filter((l) => l.flow === 'out'));
+  const modes = new Map<string, string>();
+  [...received, ...paidOut].forEach((m) => modes.set(m.mode, m.label));
+  if (!modes.size) return '';
+
+  const rec = new Map(received.map((m) => [m.mode, m.amount]));
+  const out = new Map(paidOut.map((m) => [m.mode, m.amount]));
+  let tr = 0;
+  let to = 0;
+
+  const rows = Array.from(modes.entries())
+    .map(([mode, label]) => {
+      const r = rec.get(mode) ?? 0;
+      const o = out.get(mode) ?? 0;
+      tr += r;
+      to += o;
+      return `<tr><td>${esc(label)}</td><td>${inr(r)}</td><td>${o ? `<span class="out">- ${inr(o)}</span>` : inr(0)}</td><td>${inr(r - o)}</td></tr>`;
+    })
+    .join('');
+
+  return `
+    <table class="modeSummary">
+      <tr><th>Payment mode</th><th>Received</th><th>Paid out (CP)</th><th>Net</th></tr>
+      ${rows}
+      <tr class="grand"><td>Total</td><td>${inr(tr)}</td><td><span class="out">- ${inr(to)}</span></td><td>${inr(tr - to)}</td></tr>
+    </table>`;
 }
 
 // logoSrc: already a data URI (or '' for no logo)
@@ -226,11 +374,10 @@ function buildReportHtml(report: FullReport, shop: ShopDetails, logoSrc: string)
   const formattedRange = `${report.range.fromDate} to ${report.range.toDate}`;
   const showDateRange = report.range.label !== formattedRange;
 
-  // A blank gap row between the bill sections (INV / REP / ORD / CP)
-  const gapRow = `<tr class="gapRow"><td colspan="9"></td></tr>`;
+  // Each section is: title bar, then its table with the column header right below the title
   const body = SECTIONS.map((s) => sectionHtml(report, s))
     .filter(Boolean)
-    .join(gapRow);
+    .join('');
 
   return `
   <html>
@@ -243,6 +390,16 @@ function buildReportHtml(report: FullReport, shop: ShopDetails, logoSrc: string)
         html, body { width: 210mm; margin: 0; padding: 0; }
         body { padding: 0 7mm; color: #1a1a2e; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
+        /* OUTER table: its <thead> (the shop header) repeats on EVERY page.
+           Everything else (counter cards, sections, summary) lives in its one body cell and flows across pages. */
+        table.page { width: 100%; border-collapse: collapse; }
+        table.page > thead { display: table-header-group; }
+        table.page > tfoot { display: table-footer-group; }
+        table.page > thead > tr > td,
+        table.page > tbody > tr > td,
+        table.page > tfoot > tr > td { padding: 0; border: none; vertical-align: top; }
+        .pageBottom { height: 10mm; }
+
         .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
           border-bottom: 2px solid #1a2a5e; padding-bottom: 10px; margin-bottom: 10px; padding-top: 8mm; background: #fff; }
         .companyBlock { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
@@ -252,50 +409,62 @@ function buildReportHtml(report: FullReport, shop: ShopDetails, logoSrc: string)
         .reportMeta { text-align: right; font-size: 11.5px; color: #555; flex-shrink: 0; }
         .reportMeta .title { font-size: 15px; font-weight: 700; color: #1a2a5e; margin-bottom: 2px; }
 
-        /* ONE flat table: company header repeats on every page, count cards show on page 1 only */
+        /* Counter cards: page 1 only (they are in the body, not in the repeating header) */
+        .cards { display: flex; gap: 6px; }
+        .firstPageCards { margin-bottom: 4px; }
+        .card { flex: 1; border-radius: 6px; padding: 5px 8px; color: #fff; }
+        .card .cl { font-size: 8px; text-transform: uppercase; letter-spacing: .3px; }
+        .card .cv { font-size: 14px; font-weight: 700; margin-top: 1px; }
+
+        /* Section title bar: always directly above its column header */
+        .secTitle { color: #fff; font-weight: 700; font-size: 10px; padding: 5px 6px; margin-top: 14px;
+          break-after: avoid; page-break-after: avoid; }
+
+        /* One table per section: its column header row repeats on every page of that section */
         table.data { width: 100%; border-collapse: collapse; font-size: 9px; table-layout: fixed; }
         table.data thead { display: table-header-group; }
-        table.data tfoot { display: table-footer-group; }
         table.data tr { page-break-inside: avoid; break-inside: avoid; }
         table.data th { background: #f0f2f8; text-align: left; padding: 5px 3px; border: 1px solid #ccc;
           font-size: 8px; text-transform: uppercase; color: #444; }
         table.data td { padding: 4px 3px; border: 1px solid #eee; vertical-align: top; word-break: break-word; }
         table.data tr.first td { border-top: 1px solid #cfd4e2; }
-        table.data tr.headRow td,
-        table.data tr.spacerRow td,
-        table.data tr.countsRow td,
-        table.data tr.gapRow td { border: none; padding: 0; }
-        table.data tr.countsRow td { padding: 0 0 8px 0; }
-        .cards { display: flex; gap: 6px; }
-        .card { flex: 1; border-radius: 6px; padding: 5px 8px; color: #fff; }
-        .card .cl { font-size: 8px; text-transform: uppercase; letter-spacing: .3px; }
-        .card .cv { font-size: 14px; font-weight: 700; margin-top: 1px; }
-        table.data tr.gapRow td { height: 18px; }
-        .pageBottom { height: 10mm; }
-        col.cMetal { width: 8%; } col.cBill { width: 15%; } col.cProd { width: 18%; } col.cWt { width: 8%; }
-col.cLoc { width: 15%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.cPaid { width: 11%; } col.cMode { width: 8%; }
+        col.cMetal { width: 7%; } col.cBill { width: 13%; } col.cProd { width: 16%; } col.cWt { width: 8%; }
+        col.cLoc { width: 13%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.cPaid { width: 11%; } col.cMode { width: 15%; }
 
-        tr.sectionRow td { color: #fff; font-weight: 700; font-size: 10px; padding: 5px 6px; border: none; }
-        tr.sectionRow, tr.colHead { break-after: avoid; page-break-after: avoid; }
-        tr.subtotal td { background: #f6f7fb; font-weight: 700; border-top: 2px solid #ccc; }
+        tr.colHead { break-after: avoid; page-break-after: avoid; }
+        table.data tr.summaryRow td { border: none; padding: 6px 0 0 0; }
+        .sumGrid { display: flex; gap: 8px; align-items: flex-start; }
+        .sumBox { flex: 1; border: 1px solid #d9dce8; border-radius: 4px; overflow: hidden; font-size: 9px; break-inside: avoid; }
+        .sumHead { color: #fff; font-weight: 700; font-size: 9px; text-transform: uppercase; padding: 4px 8px; }
+        .sumSub { background: #f0f2f8; font-weight: 700; font-size: 8.5px; text-transform: uppercase; color: #444; padding: 3px 8px; }
+        .sumLine { display: flex; justify-content: space-between; padding: 3px 8px; border-top: 1px solid #eee; }
+        .sumStrong { font-weight: 700; background: #fafafa; }
+        .sumTotal { font-weight: 700; font-size: 10px; background: #f6f7fb; border-top: 2px solid #ccc; }
+        .sumNote { color: #777; font-size: 8.5px; }
         .bill { font-weight: 700; color: #1a2a5e; }
         .small { font-size: 8px; color: #777; margin-top: 1px; }
         .num { text-align: right; }
         .strong { font-weight: 700; }
         .out { color: #b91c1c; }
 
+        .modeSummary { width: 100%; border-collapse: collapse; font-size: 9px; margin-top: 10px; page-break-inside: avoid; break-inside: avoid; }
+        .modeSummary th { background: #0f766e; color: #fff; padding: 5px 6px; text-align: right; font-size: 8px; text-transform: uppercase; }
+        .modeSummary th:first-child { text-align: left; }
+        .modeSummary td { padding: 4px 6px; border: 1px solid #e5e5e5; text-align: right; }
+        .modeSummary td:first-child { text-align: left; font-weight: 700; }
+        .modeSummary tr.grand td { background: #f6f7fb; font-weight: 700; border-top: 2px solid #ccc; }
+
+        .empty { text-align: center; color: #999; font-size: 10px; padding: 16px 0; }
+
         .footer { margin-top: 14px; font-size: 10px; color: #999; text-align: center;
           border-top: 1px solid #eee; padding-top: 8px; }
       </style>
     </head>
     <body>
-      <table class="data">
-        <colgroup>
-          <col class="cMetal" /><col class="cBill" /><col class="cProd" /><col class="cWt" />
-<col class="cLoc" /><col class="cOld" /><col class="cOldWt" /><col class="cPaid" /><col class="cMode" />
-        </colgroup>
+      <table class="page">
+        <!-- Repeats on every page: shop header -->
         <thead>
-          <tr class="headRow"><td colspan="9">
+          <tr><td>
             <div class="header">
               <div class="companyBlock">
                 ${logoSrc ? `<img class="companyLogo" src="${logoSrc}" />` : ''}
@@ -313,23 +482,25 @@ col.cLoc { width: 15%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.c
           </td></tr>
         </thead>
         <tfoot>
-          <tr class="spacerRow"><td colspan="9"><div class="pageBottom"></div></td></tr>
+          <tr><td><div class="pageBottom"></div></td></tr>
         </tfoot>
         <tbody>
-          <tr class="countsRow"><td colspan="9
-          ">
-            <div class="cards">
+          <tr><td>
+            <!-- Page 1 only: counter cards -->
+            <div class="cards firstPageCards">
               <div class="card" style="background:#1a2a5e"><div class="cl">Invoices</div><div class="cv">${t.invoiceCount}</div></div>
               <div class="card" style="background:#b45309"><div class="cl">Repairs</div><div class="cv">${t.repairCount}</div></div>
               <div class="card" style="background:#6d28d9"><div class="cl">Orders</div><div class="cv">${t.orderCount}</div></div>
               <div class="card" style="background:#b91c1c"><div class="cl">Cash purchases</div><div class="cv">${t.purchaseCount}</div></div>
             </div>
+
+            ${body || '<div class="empty">No entries in this period</div>'}
+            ${body ? modeSummaryHtml(report) : ''}
+
+            <div class="footer">Generated on ${new Date().toLocaleString('en-IN')}</div>
           </td></tr>
-          ${body || '<tr><td colspan="9" style="text-align:center;color:#999">No entries in this period</td></tr>'}
         </tbody>
       </table>
-
-      <div class="footer">Generated on ${new Date().toLocaleString('en-IN')}</div>
     </body>
   </html>`;
 }

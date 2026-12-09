@@ -300,7 +300,7 @@ export default function InvoiceListScreen() {
     if (view === 'purchases') loadPurchases();
   }, [view, loadPurchases]);
 
-  // Refresh when returning to this screen (e.g. after creating an invoice).
+  // Refresh when returning to this screen (e.g. after creating or editing an invoice).
   // Cached rows show instantly, then the fresh copy replaces them.
   // Also re-checks today's date so the list rolls over after midnight.
   const fetchRef = useRef(fetchPage);
@@ -934,9 +934,18 @@ export default function InvoiceListScreen() {
 
                     {/* Middle Information */}
                     <View style={styles.infoCol}>
-                      <Text style={styles.invoiceNumber} numberOfLines={1}>
-                        {item.invoice_number}
-                      </Text>
+                      <View style={styles.numberRow}>
+                        <Text style={[styles.invoiceNumber, { flexShrink: 1 }]} numberOfLines={1}>
+                          {item.invoice_number}
+                        </Text>
+
+                        {/* "EDITED" label: list screen only, never printed on the bill */}
+                        {item.is_edited && (
+                          <View style={styles.editedBadge}>
+                            <Text style={styles.editedBadgeText}>EDITED</Text>
+                          </View>
+                        )}
+                      </View>
 
                       {/* Date Metadata */}
                       <View style={styles.metaRowInline}>
@@ -1498,6 +1507,23 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     letterSpacing: -0.2,
   },
+
+  // Invoice number + "EDITED" label on one line
+  numberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editedBadge: {
+    backgroundColor: '#FFF4E5',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: '#F5C27A',
+  },
+  editedBadgeText: { color: '#8A5300', fontSize: 10, fontWeight: '800' },
+
   metaRowInline: {
     flexDirection: 'row',
     alignItems: 'center',

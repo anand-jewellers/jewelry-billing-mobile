@@ -1,4 +1,8 @@
 // app/(tabs)/invoices/new.tsx
+//
+// Used for BOTH:
+//   /invoices/new              -> create a new invoice
+//   /invoices/new?editId=<id>  -> permanently edit an already generated invoice
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -35,8 +39,13 @@ import {
   getMakingChargeRule,
   getDefaultTaxSetting,
   createInvoice,
+  updateInvoice,
+  getInvoiceById,
   searchCustomers,
+  type CreateInvoiceInput,
 } from '../../../src/lib/api/invoices';
+import { invoiceToHeldData } from '../../../src/lib/invoiceEditMap';
+import { useStaff } from '../../../src/context/StaffContext';
 
 import { getCustomerById, listCustomers } from '../../../src/lib/api/customers';
 import { completeCustomerOrderWithInvoice, getCustomerOrderById } from '../../../src/lib/api/customerOrders';
@@ -158,11 +167,14 @@ const withRate = (label: string, rate?: number | null) =>
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 
-// Exported screen: only renders the New Invoice screen (and runs its data
-// loading) when the user has the 'invoices.new_invoice' permission.
+// Exported screen: only renders the screen (and runs its data loading) when the
+// user has the right permission:
+//   'invoices.new_invoice' -> creating a bill
+//   'invoices.edit'        -> editing an already generated bill (?editId=...)
 export default function NewInvoiceScreen() {
+  const { editId } = useLocalSearchParams<{ editId?: string }>();
   return (
-    <PageGuard pageKey="invoices.new_invoice">
+    <PageGuard pageKey={editId ? 'invoices.edit' : 'invoices.new_invoice'}>
       <NewInvoiceScreenInner />
     </PageGuard>
   );
@@ -181,6 +193,7 @@ function NewInvoiceScreenInner() {
   //    The order itself is re-loaded from the database using orderId,
   //    so its charges, old gold and advance are always exact.
   //  - heldId: opened from the Invoices page "Held Bills" list
+  //  - editId: opened from the invoice detail page "Edit" button
   // ---------------------------------------------------------
 
   const {
@@ -196,6 +209,7 @@ function NewInvoiceScreenInner() {
     notes: orderNotes,
     orderNumber: orderNumberParam,
     heldId: heldIdParam,
+    editId: editIdParam,
     scan: scanParam,
     ts: scanTs,
   } = useLocalSearchParams<{
@@ -211,6 +225,7 @@ function NewInvoiceScreenInner() {
     notes?: string;
     orderNumber?: string;
     heldId?: string;
+    editId?: string;
     scan?: string;
     ts?: string;
   }>();
@@ -310,6 +325,15 @@ function NewInvoiceScreenInner() {
   const [items, setItems] = useState<InvoiceItem[]>([]);
 
   // ---------------------------------------------------------
+  // Edit mode (opened with ?editId=...)
+  // ---------------------------------------------------------
+
+  const { currentStaff } = useStaff();
+  const editId = editIdParam || null;
+  const editLoaded = useRef(false);
+  const [editingNumber, setEditingNumber] = useState<string | null>(null);
+
+  // ---------------------------------------------------------
   // Old gold exchange
   // ---------------------------------------------------------
 
@@ -398,7 +422,6 @@ function NewInvoiceScreenInner() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorTitle, setErrorTitle] = useState<string>('Missing details');
 
-  // ---- paste here ----
   const afterErrorRef = useRef<(() => void) | null>(null);
   const [inlineError, setInlineError] = useState<{ id: number; text: string } | null>(null);
 
@@ -1057,6 +1080,7 @@ function NewInvoiceScreenInner() {
 
   const handleHoldEstimate = async () => {
     if (readOnly) return; // billed estimates are print-only
+    if (editId) return;   // an invoice being edited cannot be held
     if (items.length === 0) {
       setErrorTitle('No items');
       setErrorMessage('Add at least one item before holding an estimate.');
@@ -1172,6 +1196,29 @@ function NewInvoiceScreenInner() {
       cancelled = true;
     };
   }, [heldIdParam]);
+
+  // Opened from the invoice detail page "Edit" button (?editId=...).
+  // The saved invoice is converted into the same shape a held estimate uses,
+  // so the whole screen is filled in by applyHeld().
+  useEffect(() => {
+    if (!editId || loadingMaster || editLoaded.current) return;
+    editLoaded.current = true;
+    (async () => {
+      try {
+        const inv = await getInvoiceById(editId);
+        applyHeld({
+          id: null,
+          label: '',
+          grandTotal: 0,
+          data: invoiceToHeldData(inv, metals, purities, taxSettings),
+        } as any);
+        setActiveHeldId(null); // never treat an invoice edit as a held estimate
+        setEditingNumber(inv.invoice_number);
+      } catch (e: any) {
+        showError('Could not load invoice', e?.message ?? 'Unknown error', () => router.back());
+      }
+    })();
+  }, [editId, loadingMaster]);
 
 
   // =========================================================
@@ -1477,14 +1524,19 @@ function NewInvoiceScreenInner() {
 
 
   // =========================================================
-  // Save final invoice  (the "Generate" button)
+  // Save final invoice  (the "Generate" / "Save Changes" button)
   //
-  // The estimate is NOT deleted here. After the invoice is created the
-  // estimate stays in "Held Bills" (tagged with the bill number) until
-  // its 4 hours are up or it is deleted manually. From then on it opens
-  // read-only: print only, no editing, no second invoice.
-  // If the cashier never pressed Hold, a snapshot is saved now so the
-  // estimate still exists for 4 hours after the sale.
+  // NEW invoice:
+  //   The estimate is NOT deleted here. After the invoice is created the
+  //   estimate stays in "Held Bills" (tagged with the bill number) until
+  //   its 4 hours are up or it is deleted manually. From then on it opens
+  //   read-only: print only, no editing, no second invoice.
+  //   If the cashier never pressed Hold, a snapshot is saved now so the
+  //   estimate still exists for 4 hours after the sale.
+  //
+  // EDIT (?editId=...):
+  //   The saved invoice is permanently overwritten (same number and date)
+  //   and marked as edited. No held copy, no notification, no order linking.
   // =========================================================
 
   const handleSaveInvoice = async () => {
@@ -1575,15 +1627,27 @@ function NewInvoiceScreenInner() {
         }
       }
 
-      const invoice = await createInvoice({
+      if (editId && !currentStaff) {
+        setErrorTitle('Session expired');
+        setErrorMessage('Please log in again.');
+        return;
+      }
+
+      const invoicePayload: CreateInvoiceInput = {
         customerId: resolvedCustomerId,
         customerName: customerName.trim() || 'Walk-in Customer',
         customerMobile: customerPhone.trim() || null,
         // withoutGst may drop `remark`, so re-attach it from the editable items
-        items: billItems.map((b) => ({
-          ...b,
-          remark: items.find((i) => i.id === b.id)?.remark ?? null,
-        })),
+        // withoutGst may drop fields, so re-attach them from the editable items
+        items: billItems.map((b) => {
+          const src = items.find((i) => i.id === b.id);
+          return {
+            ...b,
+            remark: src?.remark ?? null,
+            stone_id: src?.stone_id ?? null,
+            stone_name: src?.stone_name ?? null,
+          };
+        }),
         metals,
         purities,
         subtotal: totals.taxableTotal,
@@ -1602,7 +1666,17 @@ function NewInvoiceScreenInner() {
         exchangeTotal,
         // Invoice-level column keeps a combined text of all item remarks
         remark: combinedRemark,
-      });
+      };
+
+      const invoice = editId
+        ? await updateInvoice(editId, invoicePayload, currentStaff!.id)
+        : await createInvoice(invoicePayload);
+
+      // Editing: no held-estimate copy, no order linking — just go back to the bill.
+      if (editId) {
+        router.replace(`/invoices/${invoice.id}`);
+        return;
+      }
 
       // Keep the estimate for its 4 hours, tagged as billed (read-only).
       try {
@@ -1646,15 +1720,14 @@ function NewInvoiceScreenInner() {
 
       router.replace(`/invoices/${invoice.id}`);
     } catch (e: any) {
-      setErrorTitle('Could not save invoice');
+      setErrorTitle(editId ? 'Could not save changes' : 'Could not save invoice');
       setErrorMessage(e?.message ?? 'Unknown error');
     } finally {
       setSaving(false);
     }
   };
 
-  // "Generate" button: saves the final bill (optionally after a confirmation).
-  // "Generate" button: saves the final bill (optionally after a confirmation).
+  // "Generate" / "Save Changes" button: saves the bill (optionally after a confirmation).
   const handleGenerate = () => {
     if (!CONFIRM_BEFORE_GENERATE) {
       handleSaveInvoice();
@@ -1755,6 +1828,22 @@ function NewInvoiceScreenInner() {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 + keyboardHeight }}
       >
+
+        {/* =================================================
+            Editing banner — only when opened with ?editId=...
+        ================================================= */}
+
+        {editId && (
+          <View style={styles.editBanner}>
+            <Text style={styles.editBannerTitle}>
+              ✎ Editing {editingNumber ?? 'invoice'}
+            </Text>
+            <Text style={styles.editBannerText}>
+              Saving replaces the existing bill permanently.
+            </Text>
+          </View>
+        )}
+
 
         {/* =================================================
             Billed banner — only for a held estimate that has
@@ -2215,7 +2304,6 @@ function NewInvoiceScreenInner() {
                 ))}
               </View>
 
-              {/* ---------- Multi Payment: mode + amount per row ---------- */}
               {/* ---------- Multi Payment: CASH | CARD | UPI in one line ---------- */}
               {paymentChoice === 'multi' && !customerGetsMoney && (
                 <View style={styles.subSection}>
@@ -2312,8 +2400,8 @@ function NewInvoiceScreenInner() {
         {/* =================================================
             Bottom buttons
             readOnly (billed)  -> Print Estimate + Share
-            otherwise          -> Generate (saves final bill) | Print
-                                  Share | Hold
+            otherwise          -> Generate / Save Changes | Print
+                                  Share | Hold   (Hold is hidden while editing)
         ================================================= */}
 
         {readOnly ? (
@@ -2332,7 +2420,7 @@ function NewInvoiceScreenInner() {
           </>
         ) : (
           <View style={styles.gridWrap}>
-            {/* Row 1: Generate | Print */}
+            {/* Row 1: Generate (or Save Changes) | Print */}
             <View style={styles.gridRow}>
               <Pressable
                 style={[
@@ -2344,7 +2432,7 @@ function NewInvoiceScreenInner() {
                 disabled={saving || items.length === 0}
               >
                 <Text style={[styles.gridBtnText, styles.gridBtnTextPrimary]}>
-                  {saving ? 'Saving…' : 'Generate'}
+                  {saving ? 'Saving…' : editId ? 'Save Changes' : 'Generate'}
                 </Text>
               </Pressable>
 
@@ -2359,7 +2447,7 @@ function NewInvoiceScreenInner() {
               </Pressable>
             </View>
 
-            {/* Row 2: Share | Hold */}
+            {/* Row 2: Share | Hold (no Hold while editing an existing invoice) */}
             <View style={styles.gridRow}>
               <Pressable
                 style={[styles.gridBtn, (sharingEstimate || items.length === 0) && styles.footerBtnDisabled]}
@@ -2371,13 +2459,15 @@ function NewInvoiceScreenInner() {
                 </Text>
               </Pressable>
 
-              <Pressable
-                style={[styles.gridBtn, items.length === 0 && styles.footerBtnDisabled]}
-                onPress={handleHoldEstimate}
-                disabled={items.length === 0}
-              >
-                <Text style={styles.gridBtnText}>Hold</Text>
-              </Pressable>
+              {!editId && (
+                <Pressable
+                  style={[styles.gridBtn, items.length === 0 && styles.footerBtnDisabled]}
+                  onPress={handleHoldEstimate}
+                  disabled={items.length === 0}
+                >
+                  <Text style={styles.gridBtnText}>Hold</Text>
+                </Pressable>
+              )}
             </View>
           </View>
         )}
@@ -2435,9 +2525,9 @@ function NewInvoiceScreenInner() {
 
       <ConfirmModal
         visible={confirmGenerateOpen}
-        title="Generate final bill?"
-        message="This will save the invoice."
-        confirmText="Generate"
+        title={editId ? 'Save changes?' : 'Generate final bill?'}
+        message={editId ? 'This will permanently overwrite the saved invoice.' : 'This will save the invoice.'}
+        confirmText={editId ? 'Save' : 'Generate'}
         cancelText="Cancel"
         onCancel={() => setConfirmGenerateOpen(false)}
         onConfirm={() => {
@@ -2662,6 +2752,11 @@ const styles = StyleSheet.create({
   billedBanner: { backgroundColor: '#E6F4EA', borderWidth: 1, borderColor: '#CEEAD6', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
   billedBannerTitle: { fontSize: 14, fontWeight: '800', color: '#137333' },
   billedBannerText: { fontSize: 12, color: '#137333', marginTop: 4 },
+
+  // Editing (invoice already generated) banner
+  editBanner: { backgroundColor: '#FFF4E5', borderWidth: 1, borderColor: '#F5C27A', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
+  editBannerTitle: { fontSize: 14, fontWeight: '800', color: '#8A5300' },
+  editBannerText: { fontSize: 12, color: '#8A5300', marginTop: 4 },
 
   // Receipt Preview header + Apply GST checkbox
   previewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },

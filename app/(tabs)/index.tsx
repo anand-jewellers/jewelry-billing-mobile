@@ -13,6 +13,7 @@ import {
   getSalesReport,
   countRepairsInRange,
   countOrdersInRange,
+  countCustomersInRange,
   ReportSummary,
 } from '../../src/lib/api/reports';
 import { downloadSalesReportPdf } from '../../src/lib/pdfReport';
@@ -206,6 +207,7 @@ function DashboardScreenInner() {
   const [totalProducts, setTotalProducts] = useState(0);
   const [repairCount, setRepairCount] = useState(0);
   const [orderCount, setOrderCount] = useState(0);
+  const [customerCount, setCustomerCount] = useState(0);   // 👈 date-filtered
 
   // ---- Date filter drives everything below ----
   const [filter, setFilter] = useState<DateFilterValue>({ mode: 'today' });
@@ -235,7 +237,6 @@ function DashboardScreenInner() {
     if (!canStats) return;
     getDashboardSummary()
       .then((s) => {
-        setTotalCustomers(s.totalCustomers);
         setTotalProducts(s.totalProducts);
       })
       .catch(() => { });
@@ -254,11 +255,13 @@ function DashboardScreenInner() {
         getSalesReport(range),
         canStats ? countRepairsInRange(range) : Promise.resolve(0),
         canStats ? countOrdersInRange(range) : Promise.resolve(0),
+        canStats ? countCustomersInRange(range) : Promise.resolve(0),   // 👈 new
       ])
-        .then(([r, reps, ords]) => {
+        .then(([r, reps, ords, custs]) => {
           setReport(r);
           setRepairCount(reps);
           setOrderCount(ords);
+          setCustomerCount(custs);                                       // 👈 new
           setReportError(null);
         })
         .catch((e) => setReportError(e.message ?? 'Could not load dashboard data.'))
@@ -338,7 +341,7 @@ function DashboardScreenInner() {
     {
       icon: 'people-outline',
       label: 'CUSTOMERS',
-      value: String(totalCustomers),
+      value: reportLoading ? '…' : String(customerCount),
       route: ROUTE_CUSTOMERS,
     },
     {

@@ -214,7 +214,7 @@ export async function findOrCreateCustomer(input: { name: string; phone: string 
 }
 
 // ---------------------------------------------------------
-// Invoice creation
+// Invoice creation / editing
 // ---------------------------------------------------------
 
 export interface CreateInvoiceInput {
@@ -258,7 +258,9 @@ function derivePaymentMode(splits: PaymentSplitEntry[]): PaymentMode {
   return 'split';
 }
 
-export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice> {
+// Builds the arguments shared by create_invoice_with_items and
+// update_invoice_with_items (a plain synchronous function — NOT async).
+function buildInvoiceRpcArgs(input: CreateInvoiceInput) {
   const metalName = (id: string | null) => input.metals.find((m) => m.id === id)?.name ?? 'Unknown';
   const purityName = (id: string | null) => input.purities.find((p) => p.id === id)?.name ?? 'Unknown';
 
@@ -322,10 +324,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
       reference: s.reference ?? null,
     }));
 
-  const paymentStatus = computePaymentStatus(input.paidAmount, input.balanceAmount);
-  void paymentStatus;
-
-  const { data, error } = await supabase.rpc('create_invoice_with_items', {
+  return {
     p_customer_id: input.customerId,
     p_customer_name: input.customerName,
     p_customer_mobile: input.customerMobile,
@@ -341,12 +340,30 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice>
     p_payment_splits: payment_splits,
     p_exchange_items: exchange_items,
     p_exchange_total: input.exchangeTotal,
-    // NEW — this requires a matching `p_remark text default null` parameter
-    // on the create_invoice_with_items RPC, and a `remark` column on
-    // `invoices`, before it actually persists.
+    // Needs a matching `p_remark text default null` parameter on the RPC
+    // and a `remark` column on `invoices`.
     p_remark: input.remark?.trim() || null,
-  });
+  };
+}
 
+export async function createInvoice(input: CreateInvoiceInput): Promise<Invoice> {
+  const { data, error } = await supabase.rpc('create_invoice_with_items', buildInvoiceRpcArgs(input));
+  if (error) throw error;
+  return data as Invoice;
+}
+
+// Permanently overwrites an already-generated invoice (same number + date) and
+// marks it as edited. Needs the `update_invoice_with_items` SQL function.
+export async function updateInvoice(
+  invoiceId: string,
+  input: CreateInvoiceInput,
+  staffId: string
+): Promise<Invoice> {
+  const { data, error } = await supabase.rpc('update_invoice_with_items', {
+    p_invoice_id: invoiceId,
+    p_staff_id: staffId,
+    ...buildInvoiceRpcArgs(input),
+  });
   if (error) throw error;
   return data as Invoice;
 }
@@ -390,15 +407,37 @@ export async function getInvoiceById(invoiceId: string): Promise<InvoiceDetail> 
   if (chargesRes.error) throw chargesRes.error;
   if (exchangeRes.error) throw exchangeRes.error;
 
+  // Stone names for each product, from product_stones -> stones
+  const productIds = Array.from(
+    new Set((itemsRes.data ?? []).map((i: any) => i.product_id).filter(Boolean))
+  ) as string[];
+
+  const stonesByProduct = new Map<string, { name: string; amount: number }[]>();
+  if (productIds.length > 0) {
+    const { data: psRows, error: psErr } = await supabase
+      .from('product_stones')
+      .select('product_id, amount, stones(name)')
+      .in('product_id', productIds);
+    if (!psErr) {
+      for (const r of (psRows ?? []) as any[]) {
+        const name = Array.isArray(r.stones) ? r.stones[0]?.name : r.stones?.name;
+        if (!name) continue;
+        const list = stonesByProduct.get(r.product_id) ?? [];
+        list.push({ name, amount: Number(r.amount) || 0 });
+        stonesByProduct.set(r.product_id, list);
+      }
+    }
+  }
+
   // If the splits table isn't available, fall back to the single payment_mode / paid_amount.
   const paymentSplits: PaymentSplitEntry[] = splitsRes.error
     ? []
     : (splitsRes.data ?? []).map((r: any) => ({
-        id: r.id,
-        mode: r.payment_mode,
-        amount: r.amount,
-        reference: r.reference ?? null,
-      }));
+      id: r.id,
+      mode: r.payment_mode,
+      amount: r.amount,
+      reference: r.reference ?? null,
+    }));
 
   return {
     id: invoice.id,
@@ -418,13 +457,18 @@ export async function getInvoiceById(invoiceId: string): Promise<InvoiceDetail> 
     payment_status: invoice.payment_status,
     payment_mode: (invoice.payment_mode ?? 'cash') as PaymentMode,
     status: invoice.status,
-    items: itemsRes.data ?? [],
+    items: (itemsRes.data ?? []).map((i: any) => ({
+      ...i,
+      product_stones: stonesByProduct.get(i.product_id) ?? [],
+    })),
     charges: chargesRes.data ?? [],
     created_at: invoice.created_at,
     exchange_total: invoice.exchange_total ?? 0,
     exchange_items: (exchangeRes.data ?? []) as ExchangeItemDetail[],
     payment_splits: paymentSplits,
     remark: invoice.remark ?? null,
+    is_edited: invoice.is_edited ?? false,
+    edited_at: invoice.edited_at ?? null,
   };
 }
 
@@ -447,6 +491,8 @@ export interface InvoiceListItem {
   advance_amount?: number;   // order advance + typed Advance
   chit_amount?: number;      // Chit Fund
   paid_now_amount?: number;  // cash / card / upi received at billing
+  // Filled in by listInvoices() from the invoices table (list label only)
+  is_edited?: boolean;
 }
 
 export interface ListInvoicesParams {
@@ -533,6 +579,22 @@ export async function listInvoices(params: ListInvoicesParams = {}): Promise<Lis
       }
     } catch (e) {
       console.warn('[listInvoices] could not load payment splits:', e);
+    }
+
+    // "Edited" label: read straight from the invoices table, so invoice_list_view
+    // does not need to change. If this lookup fails the list still loads.
+    try {
+      const { data: editedRows, error: editedErr } = await supabase
+        .from('invoices')
+        .select('id, is_edited')
+        .in('id', rows.map((r) => r.id))
+        .eq('is_edited', true);
+      if (editedErr) throw editedErr;
+
+      const editedIds = new Set((editedRows ?? []).map((r: any) => r.id as string));
+      for (const r of rows) r.is_edited = editedIds.has(r.id);
+    } catch (e) {
+      console.warn('[listInvoices] could not load edited flags:', e);
     }
   }
 

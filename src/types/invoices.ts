@@ -146,6 +146,9 @@ export interface InvoiceItemDetail {
   total: number;
   value_added_charges: InvoiceItemVaCharge[];
   remark?: string | null;          // NEW
+  stone_id?: string | null;
+  stone_name?: string | null;
+  product_stones?: { name: string; amount: number }[];
 }
 
 export interface InvoiceCharge {
@@ -179,6 +182,10 @@ export interface InvoiceDetail {
   exchange_items: ExchangeItemDetail[];
   payment_splits?: PaymentSplitEntry[]; // NEW — per-mode breakdown, if split
   remark: string | null; // NEW — internal reference note, not shown on the printed slip
+  // Set when the bill was edited after it was generated. Shown on screen only,
+  // never printed on the bill / PDF / thermal slip.
+  is_edited?: boolean;
+  edited_at?: string | null;
 }
 
 

@@ -336,6 +336,11 @@ export function buildInvoiceHtml(
   const f = slipFigures(invoice);
   const gst = isGstInvoice(invoice);
 
+  // Gross column only when at least one item's gross differs from its net
+  const showGrossCol =
+    cfg.show_weight &&
+    (invoice.items ?? []).some((i) => Math.abs(num(i.gross_weight) - num(i.net_weight)) > 0.0005);
+
   const itemRows = (invoice.items ?? [])
     .map((item, idx) => {
       const qty = Number(item.quantity) || 1;
@@ -382,6 +387,9 @@ export function buildInvoiceHtml(
       <tr>
         <td class="c">${idx + 1}</td>
                 <td class="desc">${esc(nameText)}${qtyText}${huidLine}${diamondHtml}</td>
+                ${showGrossCol
+          ? `<td class="c">${Math.abs(num(item.gross_weight) - num(item.net_weight)) > 0.0005 ? fixed3(num(item.gross_weight) * qty) : EMPTY_CELL}</td>`
+          : ''}
         ${cfg.show_weight ? `<td class="c">${fixed3(num(item.net_weight) * qty)}</td>` : ''}
                 ${cfg.show_value_added_charges ? `<td class="c">${vaPercent > 0 ? pctText(vaPercent) : EMPTY_CELL}</td>` : ''}
         <td class="c">${plain(rate)}</td>
@@ -393,21 +401,27 @@ export function buildInvoiceHtml(
     .join('');
 
   // Grid: NO | DESCRIPTION | NET WT | V.Addn | RATE/GM | MC | SC | AMOUNT
-  const headWeight = cfg.show_weight ? '<th>NET WT</th>' : '';
-  const headVa = cfg.show_value_added_charges ? '<th>V.Addn</th>' : '';
+  const headWeight =
+    (showGrossCol ? '<th>GWT</th>' : '') + (cfg.show_weight ? '<th>NWT</th>' : '');
+  const headVa = cfg.show_value_added_charges ? '<th>VA</th>' : '';
   const headMc = cfg.show_making_charges ? '<th>MC</th>' : '';
   const headStone = cfg.show_value_added_charges ? '<th>SC</th>' : '';
 
   // Portrait A5 is narrow, so it gets a different column split.
   const portrait = page.key === 'a5p';
-  const w = portrait
-    ? { no: 6, desc: 23, wt: 13, va: 10, rate: 11, mc: 10, sc: 9, amt: 18 }
-    : { no: 5, desc: 31, wt: 12, va: 9, rate: 10, mc: 9, sc: 8, amt: 15 };
+  const w = showGrossCol
+    ? portrait
+      ? { no: 5, desc: 20, gw: 9, wt: 9, va: 8, rate: 10, mc: 8, sc: 8, amt: 13 }
+      : { no: 4, desc: 23, gw: 11, wt: 11, va: 8, rate: 10, mc: 9, sc: 8, amt: 16 }
+    : portrait
+      ? { no: 6, desc: 23, gw: 0, wt: 13, va: 10, rate: 11, mc: 10, sc: 9, amt: 18 }
+      : { no: 5, desc: 31, gw: 0, wt: 12, va: 9, rate: 10, mc: 9, sc: 8, amt: 15 };
 
   const colGroupHtml = `
     <colgroup>
       <col style="width: ${w.no}%;" />
       <col style="width: ${w.desc}%;" />
+            ${showGrossCol ? `<col style="width: ${w.gw}%;" />` : ''}
       ${cfg.show_weight ? `<col style="width: ${w.wt}%;" />` : ''}
       ${cfg.show_value_added_charges ? `<col style="width: ${w.va}%;" />` : ''}
       <col style="width: ${w.rate}%;" />
@@ -592,9 +606,9 @@ export function buildInvoiceHtml(
     !customerGetsMoney && advanceTotal > 0 ? sumRow('ADVANCE', `-${fixed2(advanceTotal)}`) : '',
     !customerGetsMoney && chitTotal > 0 ? sumRow('CHIT FUND', `-${fixed2(chitTotal)}`) : '',
     !customerGetsMoney && prepaidTotal > 0 ? sumRow('AMOUNT TO PAY', fixed2(amountToPay)) : '',
-    receivedTotal > 0 ? sumRow('RECEIVED', fixed2(receivedTotal)) : '',
+    receivedTotal > 0 ? sumRow('RECEIVED AMOUNT', fixed2(receivedTotal)) : '',
     !customerGetsMoney
-      ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : '')
+      ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : 'strong')
       : '',
     payout > 0 ? sumRow('PAY TO CUSTOMER', fixed2(payout), 'strong due') : '',
   ].join('');

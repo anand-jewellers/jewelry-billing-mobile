@@ -830,6 +830,9 @@ export function JewelryItemSheet({
     } else if (derived.netWeight <= 0) {
       return 'Enter the gross weight.';
     }
+    if (!isPiece && (parseFloat(state.stoneWeight) || 0) > 0 && state.stoneIds.length === 0) {
+      return 'Select the stone name.';
+    }
     return null;
   };
 

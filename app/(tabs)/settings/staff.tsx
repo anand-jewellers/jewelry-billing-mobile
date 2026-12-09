@@ -55,7 +55,7 @@ const GROUPS = Array.from(new Set(PAGE_REGISTRY.map((p) => p.group))).filter(
 
 export default function StaffSettingsScreen() {
   return (
-    <PageGuard pageKey="s">
+    <PageGuard pageKey="settings.staff">
       <StaffSettingsScreenInner />
     </PageGuard>
   );
