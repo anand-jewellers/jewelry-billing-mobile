@@ -622,7 +622,7 @@ function ProductListScreenInner() {
                 <View style={styles.filterWrap}>
                   {categoryOptions.map((name) => {
                     const active = selectedCategory === name;
-                    return (
+                    return ( 
                       <Pressable
                         key={name}
                         style={[styles.chip, active && styles.chipActive]}

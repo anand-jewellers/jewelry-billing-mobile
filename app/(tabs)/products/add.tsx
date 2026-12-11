@@ -10,7 +10,10 @@ import { colors, spacing } from '../../../src/theme';
 import { SelectField, SelectOption } from '../../../src/components/ui/SelectField';
 import { MultiSelectField } from '../../../src/components/ui/MultiSelectField';
 import { ErrorModal } from '../../../src/components/ui/ErrorModal';
+import { CollapsibleCard } from '../../../src/components/ui/CollapsibleCard';
+import { ModernToggle } from '../../../src/components/ui/ModernToggle';
 import { ImagePickerGrid, PickedImage } from '../../../src/components/product/ImagePickerGrid';
+import { MultiProductSection, type MultiRow } from '../../../src/components/product/MultiProductSection';
 import {
   getMetals, getPurities, getCategories, getSubcategories, getStoneNames,
   createProduct, insertProductImages, saveProductCharges,
@@ -137,6 +140,11 @@ function AddProductScreenInner() {
   const [saving, setSaving] = useState(false);
   const [savedProduct, setSavedProduct] = useState<any>(null);
   const autoNavTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Single / Multiple mode
+  const [multiMode, setMultiMode] = useState(false);
+  const [multiRows, setMultiRows] = useState<MultiRow[]>([]);
+  const multiNet = multiRows.reduce((s, r) => s + r.net, 0);
 
   // Once the user types their own VA % / making charge, the 91.6 auto-fill
   // must stop overwriting it.
@@ -437,6 +445,68 @@ function AddProductScreenInner() {
     }
   }
 
+  // ---------- Save all rows from the multiple-products grid ----------
+  async function handleSaveMultiple() {
+    if (!currentStaff) { showError('Please log in again.', 'Session expired'); return; }
+    if (!metalId) { showError('Select a metal', 'Missing information'); return; }
+    if (!purityId) { showError('Select a purity', 'Missing information'); return; }
+    if (multiRows.length === 0) {
+      showError('Add at least one product to the list', 'Missing information');
+      return;
+    }
+
+    setSaving(true);
+    const done = new Set<string>();
+    const total = multiRows.length;
+    try {
+      for (const r of multiRows) {
+        const product = await createProduct({
+          product_name: r.name,
+          category_id: categoryId,
+          subcategory_id: subcategoryId,
+          brand: r.brand || undefined,
+          metal_id: metalId,
+          purity_id: purityId,
+          gross_weight: r.gross,
+          stone_weight: r.stone,
+          other_weight: r.other,
+          net_weight: r.net,
+          hsn_code: r.hsn || undefined,
+          huid: r.huid || undefined,
+          design_number: r.design || undefined,
+          size: r.size || undefined,
+          stones: [],
+          diamonds: [],
+        }, currentStaff.id);
+
+        await saveProductCharges(product.id, [
+          { charge_name: 'Value Added Charge', calculation_type: 'percentage', value: r.va },
+          { charge_name: 'Making Charge', calculation_type: 'fixed', value: r.making },
+        ], currentStaff.id);
+
+        done.add(r.key);
+      }
+
+      try {
+        await notify('product', 'New products added', `${total} products were added to inventory`);
+      } catch (e) {
+        console.warn('Failed to send product notification', e);
+      }
+
+      setMultiRows([]);
+      router.replace(PRODUCT_LIST_ROUTE as never);
+    } catch (e: any) {
+      // Keep only the rows that were NOT saved, so a retry can't duplicate.
+      setMultiRows((prev) => prev.filter((r) => !done.has(r.key)));
+      showError(
+        `${done.size} of ${total} saved. ${e.message ?? ''} The remaining rows are still in the list, so fix the problem and save again.`,
+        'Could not save all products'
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (loadingMeta) {
     return (
       <View style={styles.center}>
@@ -451,6 +521,37 @@ function AddProductScreenInner() {
     );
   }
 
+  // Metal + purity fields, shared by single mode (own card) and multi mode (combined card).
+  const metalPurityFields = (
+    <>
+      <Field label="Metal *">
+        <RadioGroup
+          options={metals}
+          value={metalId}
+          onChange={setMetalId}
+          emptyText="No metals found"
+        />
+      </Field>
+      <Field label="Purity *">
+        <RadioGroup
+          options={purities}
+          value={purityId}
+          onChange={setPurityId}
+          disabled={!metalId}
+          emptyText={metalId ? 'No purities for this metal' : 'Select a metal first'}
+        />
+      </Field>
+    </>
+  );
+
+  const metalPurityCard = <Card title="Metal & Purity">{metalPurityFields}</Card>;
+
+  // Recap line shown when the combined card is collapsed.
+  const multiSummary =
+    [selectedMetalLabel, selectedPurity?.label, selectedCategoryLabel]
+      .filter(Boolean)
+      .join(' · ') || 'Nothing selected';
+
   return (
     <KeyboardAvoidingView
       style={styles.root}
@@ -464,332 +565,375 @@ function AddProductScreenInner() {
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         showsVerticalScrollIndicator={false}
       >
-        {/* 1. Photos */}
-        <Card title="Photos" hint="First photo is the main image">
-          <ImagePickerGrid images={images} onChange={setImages} />
-        </Card>
-
-        {/* 2. Item */}
-        <Card title="Item">
-          <Field label="Product name *">
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Temple Necklace"
-              placeholderTextColor={colors.textMuted}
-              value={productName}
-              onChangeText={setProductName}
-            />
-          </Field>
-          <SelectField
-            label="Category"
-            value={categoryId}
-            options={categories}
-            onChange={setCategoryId}
-            onAddNew={handleAddCategory}
+        {/* Mode toggle (top right) */}
+        <View style={styles.modeBar}>
+          <Text style={styles.modeTitle} numberOfLines={1}>
+            {multiMode ? 'Multiple Products' : ' Single Product'}
+          </Text>
+          <ModernToggle
+            value={multiMode}
+            onChange={setMultiMode}
+            offLabel="Single"
+            onLabel="Multiple"
+            disabled={saving}
           />
-          <SelectField
-            label="Subcategory"
-            value={subcategoryId}
-            options={subcategories}
-            onChange={setSubcategoryId}
-            disabled={!categoryId}
-            onAddNew={handleAddSubcategory}
-          />
-        </Card>
+        </View>
 
-        {/* 3. Metal & purity (radio buttons, Gold + 91.6 selected by default) */}
-        <Card title="Metal & Purity">
-          <Field label="Metal *">
-            <RadioGroup
-              options={metals}
-              value={metalId}
-              onChange={setMetalId}
-              emptyText="No metals found"
+        {multiMode ? (
+          <>
+            {/* Metal & Purity on top, then Category — one collapsible card */}
+            <CollapsibleCard
+              title="Metal, Purity & Category"
+              summary={multiSummary}
+            >
+              {metalPurityFields}
+
+              <SelectField
+                label="Category"
+                value={categoryId}
+                options={categories}
+                onChange={setCategoryId}
+                onAddNew={handleAddCategory}
+              />
+              <SelectField
+                label="Subcategory"
+                value={subcategoryId}
+                options={subcategories}
+                onChange={setSubcategoryId}
+                disabled={!categoryId}
+                onAddNew={handleAddSubcategory}
+              />
+            </CollapsibleCard>
+
+            <MultiProductSection
+              rows={multiRows}
+              onChange={setMultiRows}
+              is916={is916}
+              onError={(m) => showError(m, 'Missing information')}
             />
-          </Field>
-          <Field label="Purity *">
-            <RadioGroup
-              options={purities}
-              value={purityId}
-              onChange={setPurityId}
-              disabled={!metalId}
-              emptyText={metalId ? 'No purities for this metal' : 'Select a metal first'}
-            />
-          </Field>
-        </Card>
+          </>
+        ) : (
+          <>
+            {/* 1. Photos */}
+            <Card title="Photos" hint="First photo is the main image">
+              <ImagePickerGrid images={images} onChange={setImages} />
+            </Card>
 
-        {/* 4. Weight */}
-        <Card title="Weight" hint="in grams">
-          <View style={styles.row}>
-            <Field label="Gross *" style={styles.col}>
-              <TextInput
-                style={styles.input}
-                placeholder="0.000"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={grossWeight}
-                onChangeText={setGrossWeight}
+            {/* 2. Item */}
+            <Card title="Item">
+              <Field label="Product name *">
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. Temple Necklace"
+                  placeholderTextColor={colors.textMuted}
+                  value={productName}
+                  onChangeText={setProductName}
+                />
+              </Field>
+              <SelectField
+                label="Category"
+                value={categoryId}
+                options={categories}
+                onChange={setCategoryId}
+                onAddNew={handleAddCategory}
               />
-            </Field>
-            <Field label="Stone" style={styles.col}>
-              <TextInput
-                style={styles.input}
-                placeholder="0.000"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={stoneWeight}
-                onChangeText={setStoneWeight}
+              <SelectField
+                label="Subcategory"
+                value={subcategoryId}
+                options={subcategories}
+                onChange={setSubcategoryId}
+                disabled={!categoryId}
+                onAddNew={handleAddSubcategory}
               />
-            </Field>
-            <Field label="Other" style={styles.col}>
-              <TextInput
-                style={styles.input}
-                placeholder="0.000"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={otherWeight}
-                onChangeText={setOtherWeight}
-              />
-            </Field>
-          </View>
-          <View style={styles.netBanner}>
-            <Text style={styles.netLabel}>Net weight</Text>
-            <Text style={styles.netValue}>{netWeight.toFixed(3)} g</Text>
-          </View>
-        </Card>
+            </Card>
 
-        {/* 5. Diamonds (Diamond metal only) */}
-        {isDiamond && (
-          <Card title="Diamonds" hint="Add each size with its amount">
-            {diamonds.map((row) => (
-              <View key={row.key} style={styles.diamondRow}>
-                <Field label="Size" style={styles.col}>
+            {/* 3. Metal & purity (radio buttons, Gold + 91.6 selected by default) */}
+            {metalPurityCard}
+
+            {/* 4. Weight */}
+            <Card title="Weight" hint="in grams">
+              <View style={styles.row}>
+                <Field label="Gross *" style={styles.col}>
                   <TextInput
                     style={styles.input}
-                    placeholder="e.g. 0.25 ct"
+                    placeholder="0.000"
                     placeholderTextColor={colors.textMuted}
-                    value={row.size}
-                    onChangeText={(v) => updateDiamondRow(row.key, { size: v })}
+                    keyboardType="decimal-pad"
+                    value={grossWeight}
+                    onChangeText={setGrossWeight}
                   />
                 </Field>
-                <Field label="Rate ₹" style={styles.col}>
+                <Field label="Stone" style={styles.col}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="0.000"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="decimal-pad"
+                    value={stoneWeight}
+                    onChangeText={setStoneWeight}
+                  />
+                </Field>
+                <Field label="Other" style={styles.col}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="0.000"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="decimal-pad"
+                    value={otherWeight}
+                    onChangeText={setOtherWeight}
+                  />
+                </Field>
+              </View>
+              <View style={styles.netBanner}>
+                <Text style={styles.netLabel}>Net weight</Text>
+                <Text style={styles.netValue}>{netWeight.toFixed(3)} g</Text>
+              </View>
+            </Card>
+
+            {/* 5. Diamonds (Diamond metal only) */}
+            {isDiamond && (
+              <Card title="Diamonds" hint="Add each size with its amount">
+                {diamonds.map((row) => (
+                  <View key={row.key} style={styles.diamondRow}>
+                    <Field label="Size" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="e.g. 0.25 ct"
+                        placeholderTextColor={colors.textMuted}
+                        value={row.size}
+                        onChangeText={(v) => updateDiamondRow(row.key, { size: v })}
+                      />
+                    </Field>
+                    <Field label="Rate ₹" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="0"
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="decimal-pad"
+                        value={row.amount}
+                        onChangeText={(v) => updateDiamondRow(row.key, { amount: v })}
+                      />
+                    </Field>
+                    {diamonds.length > 1 && (
+                      <TouchableOpacity
+                        onPress={() => removeDiamondRow(row.key)}
+                        hitSlop={8}
+                        style={styles.removeBtn}
+                      >
+                        <X size={18} color="#DC2626" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ))}
+                <TouchableOpacity style={styles.addRowBtn} onPress={addDiamondRow}>
+                  <Plus size={16} color={colors.primary} />
+                  <Text style={styles.addRowBtnText}>Add another size</Text>
+                </TouchableOpacity>
+              </Card>
+            )}
+
+            {/* 6. Stones */}
+            <Card
+              title="Stones"
+              hint={multiStone ? 'Enter an amount for each stone' : undefined}
+            >
+              <MultiSelectField
+                options={stoneOptions}
+                values={stoneIds}
+                onChange={setStoneIds}
+                placeholder="Select stones"
+                onAddNew={handleAddStoneName}
+              />
+              {stoneOptions.length === 0 && (
+                <Text style={styles.helperText}>
+                  No stone names yet — tap the field and use "+ Add New" to create one.
+                </Text>
+              )}
+
+              {/* Name-based amounts: only when 2 or more stones are selected */}
+              {multiStone && (
+                <View style={styles.stoneAmounts}>
+                  {stoneIds.map((id) => {
+                    const label = stoneOptions.find((s) => s.id === id)?.label ?? 'Stone';
+                    return (
+                      <Field key={id} label={`${label} amount ₹`}>
+                        <TextInput
+                          style={styles.input}
+                          placeholder="0"
+                          placeholderTextColor={colors.textMuted}
+                          keyboardType="decimal-pad"
+                          value={stoneAmounts[id] ?? ''}
+                          onChangeText={(v) => setStoneAmounts((prev) => ({ ...prev, [id]: v }))}
+                        />
+                      </Field>
+                    );
+                  })}
+                </View>
+              )}
+            </Card>
+
+            {/* 7. Charges */}
+            <Card title="Charges" hint="">
+              <View style={styles.row}>
+                <Field label="Value added %" style={styles.col}>
                   <TextInput
                     style={styles.input}
                     placeholder="0"
                     placeholderTextColor={colors.textMuted}
                     keyboardType="decimal-pad"
-                    value={row.amount}
-                    onChangeText={(v) => updateDiamondRow(row.key, { amount: v })}
+                    value={vacPercent}
+                    onChangeText={(v) => {
+                      vaEditedRef.current = true;
+                      setVacPercent(v);
+                    }}
                   />
                 </Field>
-                {diamonds.length > 1 && (
-                  <TouchableOpacity
-                    onPress={() => removeDiamondRow(row.key)}
-                    hitSlop={8}
-                    style={styles.removeBtn}
-                  >
-                    <X size={18} color="#DC2626" />
-                  </TouchableOpacity>
-                )}
+                <Field label="Making charge ₹" style={styles.col}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="decimal-pad"
+                    value={makingChargeFixed}
+                    onChangeText={(v) => {
+                      makingEditedRef.current = true;
+                      setMakingChargeFixed(v);
+                    }}
+                  />
+                </Field>
               </View>
-            ))}
-            <TouchableOpacity style={styles.addRowBtn} onPress={addDiamondRow}>
-              <Plus size={16} color={colors.primary} />
-              <Text style={styles.addRowBtnText}>Add another size</Text>
-            </TouchableOpacity>
-          </Card>
-        )}
 
-        {/* 6. Stones */}
-        <Card
-          title="Stones"
-          hint={multiStone ? 'Enter an amount for each stone' : undefined}
-        >
-          <MultiSelectField
-            options={stoneOptions}
-            values={stoneIds}
-            onChange={setStoneIds}
-            placeholder="Select stones"
-            onAddNew={handleAddStoneName}
-          />
-          {stoneOptions.length === 0 && (
-            <Text style={styles.helperText}>
-              No stone names yet — tap the field and use "+ Add New" to create one.
-            </Text>
-          )}
+              {multiStone ? (
+                <Field label="Stone charge ₹ (total of stones above)">
+                  <View style={[styles.input, styles.inputLocked]}>
+                    <Text style={styles.lockedText}>{stoneAmountTotal.toFixed(2)}</Text>
+                  </View>
+                </Field>
+              ) : (
+                <Field label="Stone charge ₹">
+                  <TextInput
+                    style={styles.input}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="decimal-pad"
+                    value={stoneChargeFixed}
+                    onChangeText={setStoneChargeFixed}
+                  />
+                </Field>
+              )}
+            </Card>
 
-          {/* Name-based amounts: only when 2 or more stones are selected */}
-          {multiStone && (
-            <View style={styles.stoneAmounts}>
-              {stoneIds.map((id) => {
-                const label = stoneOptions.find((s) => s.id === id)?.label ?? 'Stone';
-                return (
-                  <Field key={id} label={`${label} amount ₹`}>
+            {/* HUID (Yes / No) */}
+            <Card title="HUID">
+              <Field label="HUID">
+                <RadioGroup
+                  options={[
+                    { id: 'yes', label: 'Yes' },
+                    { id: 'no', label: 'No' },
+                  ]}
+                  value={hasHuid}
+                  onChange={(id) => setHasHuid(id as 'yes' | 'no')}
+                />
+              </Field>
+              {hasHuid === 'yes' && (
+                <Field label="HUID number">
+                  <TextInput
+                    style={styles.input}
+                    placeholder="HUID"
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="characters"
+                    selectTextOnFocus
+                    value={huid}
+                    onChangeText={setHuid}
+                  />
+                </Field>
+              )}
+            </Card>
+
+            {/* 8. More details (collapsed by default) */}
+            <View style={styles.card}>
+              <Pressable style={styles.moreHeader} onPress={() => setShowMore((v) => !v)}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>More details</Text>
+                  <Text style={styles.cardHint}>Size, design number, brand, HSN</Text>
+                </View>
+                {showMore ? (
+                  <ChevronUp size={20} color={colors.textMuted} />
+                ) : (
+                  <ChevronDown size={20} color={colors.textMuted} />
+                )}
+              </Pressable>
+
+              {showMore && (
+                <View style={{ marginTop: spacing.md }}>
+                  <Field label="Size">
                     <TextInput
                       style={styles.input}
-                      placeholder="0"
+                      placeholder="e.g. Ring size 16, Bangle 2.4"
                       placeholderTextColor={colors.textMuted}
-                      keyboardType="decimal-pad"
-                      value={stoneAmounts[id] ?? ''}
-                      onChangeText={(v) => setStoneAmounts((prev) => ({ ...prev, [id]: v }))}
+                      value={size}
+                      onChangeText={setSize}
                     />
                   </Field>
-                );
-              })}
+                  <View style={styles.row}>
+                    <Field label="Design no." style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Design number"
+                        placeholderTextColor={colors.textMuted}
+                        value={designNumber}
+                        onChangeText={setDesignNumber}
+                      />
+                    </Field>
+                    <Field label="Brand" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Brand"
+                        placeholderTextColor={colors.textMuted}
+                        value={brand}
+                        onChangeText={setBrand}
+                      />
+                    </Field>
+                  </View>
+                  <Field label="HSN code">
+                    <TextInput
+                      style={styles.input}
+                      placeholder="HSN code"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="number-pad"
+                      value={hsnCode}
+                      onChangeText={setHsnCode}
+                    />
+                  </Field>
+                </View>
+              )}
             </View>
-          )}
-        </Card>
-
-        {/* 7. Charges */}
-        <Card title="Charges" hint="Applied at invoice time">
-          <View style={styles.row}>
-            <Field label="Value added %" style={styles.col}>
-              <TextInput
-                style={styles.input}
-                placeholder="0"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={vacPercent}
-                onChangeText={(v) => {
-                  vaEditedRef.current = true;
-                  setVacPercent(v);
-                }}
-              />
-            </Field>
-            <Field label="Making charge ₹" style={styles.col}>
-              <TextInput
-                style={styles.input}
-                placeholder="0"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={makingChargeFixed}
-                onChangeText={(v) => {
-                  makingEditedRef.current = true;
-                  setMakingChargeFixed(v);
-                }}
-              />
-            </Field>
-          </View>
-
-          {multiStone ? (
-            <Field label="Stone charge ₹ (total of stones above)">
-              <View style={[styles.input, styles.inputLocked]}>
-                <Text style={styles.lockedText}>{stoneAmountTotal.toFixed(2)}</Text>
-              </View>
-            </Field>
-          ) : (
-            <Field label="Stone charge ₹">
-              <TextInput
-                style={styles.input}
-                placeholder="0"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
-                value={stoneChargeFixed}
-                onChangeText={setStoneChargeFixed}
-              />
-            </Field>
-          )}
-        </Card>
-
-        {/* HUID (Yes / No) */}
-        <Card title="HUID">
-          <Field label="HUID">
-            <RadioGroup
-              options={[
-                { id: 'yes', label: 'Yes' },
-                { id: 'no', label: 'No' },
-              ]}
-              value={hasHuid}
-              onChange={(id) => setHasHuid(id as 'yes' | 'no')}
-            />
-          </Field>
-          {hasHuid === 'yes' && (
-            <Field label="HUID number">
-              <TextInput
-                style={styles.input}
-                placeholder="HUID"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="characters"
-                selectTextOnFocus
-                value={huid}
-                onChangeText={setHuid}
-              />
-            </Field>
-          )}
-        </Card>
-
-        {/* 8. More details (collapsed by default) */}
-        <View style={styles.card}>
-          <Pressable style={styles.moreHeader} onPress={() => setShowMore((v) => !v)}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>More details</Text>
-              <Text style={styles.cardHint}>Size, design number, brand, HSN</Text>
-            </View>
-            {showMore ? (
-              <ChevronUp size={20} color={colors.textMuted} />
-            ) : (
-              <ChevronDown size={20} color={colors.textMuted} />
-            )}
-          </Pressable>
-
-          {showMore && (
-            <View style={{ marginTop: spacing.md }}>
-              <Field label="Size">
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. Ring size 16, Bangle 2.4"
-                  placeholderTextColor={colors.textMuted}
-                  value={size}
-                  onChangeText={setSize}
-                />
-              </Field>
-              <View style={styles.row}>
-                <Field label="Design no." style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Design number"
-                    placeholderTextColor={colors.textMuted}
-                    value={designNumber}
-                    onChangeText={setDesignNumber}
-                  />
-                </Field>
-                <Field label="Brand" style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Brand"
-                    placeholderTextColor={colors.textMuted}
-                    value={brand}
-                    onChangeText={setBrand}
-                  />
-                </Field>
-              </View>
-              <Field label="HSN code">
-                <TextInput
-                  style={styles.input}
-                  placeholder="HSN code"
-                  placeholderTextColor={colors.textMuted}
-                  keyboardType="number-pad"
-                  value={hsnCode}
-                  onChangeText={setHsnCode}
-                />
-              </Field>
-            </View>
-          )}
-        </View>
+          </>
+        )}
       </ScrollView>
 
       {/* Sticky save bar (moves up with the keyboard) */}
       <View style={styles.footer}>
         <View>
-          <Text style={styles.footerLabel}>Net weight</Text>
-          <Text style={styles.footerValue}>{netWeight.toFixed(3)} g</Text>
+          <Text style={styles.footerLabel}>
+            {multiMode ? `${multiRows.length} products` : 'Net weight'}
+          </Text>
+          <Text style={styles.footerValue}>
+            {(multiMode ? multiNet : netWeight).toFixed(3)} g
+          </Text>
         </View>
         <TouchableOpacity
           style={[styles.saveBtn, saving && { opacity: 0.7 }]}
-          onPress={handleSave}
+          onPress={multiMode ? handleSaveMultiple : handleSave}
           disabled={saving}
         >
-          {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>Save Product</Text>}
+          {saving ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.saveBtnText}>
+              {multiMode ? `Save ${multiRows.length} Products` : 'Save Product'}
+            </Text>
+          )}
         </TouchableOpacity>
       </View>
 
@@ -826,6 +970,16 @@ const styles = StyleSheet.create({
   // Extra bottom space so the last fields can be scrolled above the keyboard.
   screen: { padding: spacing.lg, paddingBottom: spacing.xl * 4 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
+
+  // Single / Multiple toggle bar
+  modeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  modeTitle: { flex: 1, fontSize: 18, fontWeight: '800', color: colors.text },
 
   card: {
     backgroundColor: colors.surface,
