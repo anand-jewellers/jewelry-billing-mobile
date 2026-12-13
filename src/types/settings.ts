@@ -113,6 +113,11 @@ export interface InvoiceSettings {
   show_footer: boolean;
   qr_image_url: string | null;
   show_qr: boolean;
+  qr_name: string | null;
+  qr_image_url_2: string | null;
+  qr_name_2: string | null;
+  qr_image_url_3: string | null;
+  qr_name_3: string | null;
 }
 
 // Stone Name master, used on the product form (a product can have multiple

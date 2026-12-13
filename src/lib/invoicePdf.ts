@@ -36,6 +36,21 @@ function fmtDate(value: string): string {
   return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}`;
 }
 
+// 12-hour time like "03:45 PM". Returns '' for date-only values
+// (so old bills with no time simply show the date).
+function fmtTime(value?: string | null): string {
+  if (!value) return '';
+  // Plain "YYYY-MM-DD" has no time part
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '';
+  let h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
+}
+
 function withRate(label: string, amount: number, base: number): string {
   if (!base || amount <= 0) return label;
   return `${label} @ ${pctText((amount / base) * 100)}`;
@@ -158,7 +173,7 @@ interface InvoiceDisplayConfig {
   a5_orientation: A5Orientation;
   purity_names: Record<string, string>;
   show_qr: boolean;
-  qr_image_url: string | null;
+  qrs: { url: string | null; name: string }[]; // always 3 slots: left, center, right
 }
 
 const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
@@ -175,7 +190,7 @@ const DEFAULT_INVOICE_SETTINGS: InvoiceDisplayConfig = {
   a5_orientation: 'landscape',
   purity_names: {},
   show_qr: true,
-  qr_image_url: null,
+  qrs: [],
 };
 
 interface PageSpec {
@@ -335,6 +350,9 @@ export function buildInvoiceHtml(
   const showFooter = options.showFooter ?? cfg.show_footer !== false;
   const f = slipFigures(invoice);
   const gst = isGstInvoice(invoice);
+  // Prefer a time inside invoice_date; otherwise use the save timestamp
+  const billedTime =
+    fmtTime(invoice.invoice_date) || fmtTime((invoice as any).created_at);
 
   // Gross column only when at least one item's gross differs from its net
   const showGrossCol =
@@ -521,9 +539,19 @@ export function buildInvoiceHtml(
 
   // Hidden when printing on letterhead (header and footer = No), same as the header.
   // The spacer pushes the box to the bottom of the page.
-  const hasQr = !!(cfg.show_qr && cfg.qr_image_url);
+  const qrSlots = [0, 1, 2].map((i) => cfg.qrs?.[i] ?? { url: null, name: '' });
+  const hasQr = !!(cfg.show_qr && qrSlots.some((q) => q.url));
+  const qrPos = ['left', 'center', 'right'];
   const qrHtml = hasQr
-    ? `<div class="qrRow"><img class="qr" src="${esc(cfg.qr_image_url)}" /></div>`
+    ? `<div class="qrRow">${qrSlots
+      .map(
+        (q, i) => `
+        <div class="qrCell ${qrPos[i]}">
+          ${q.url ? `<img class="qr" src="${esc(q.url)}" />` : ''}
+          ${q.url && q.name ? `<div class="qrName">${esc(q.name)}</div>` : ''}
+        </div>`
+      )
+      .join('')}</div>`
     : '';
 
   // Spacer pushes QR + footer box to the bottom. QR sits above the footer box, on the left.
@@ -675,7 +703,13 @@ export function buildInvoiceHtml(
       .terms { margin-top: 24px; font-size: 10.5px; border-top: 1px solid #999; padding-top: 8px; white-space: pre-line; }
       .footer { margin-top: 16px; font-size: 11px; text-align: center; border-top: 1px solid #999; padding-top: 10px; white-space: pre-line; }
                   .thanksBox { margin-top: 0; border: 1.5px solid #000; padding: 8px 12px; text-align: center; font-size: 13px; font-weight: 700; white-space: pre-line; page-break-inside: avoid; }
-                        .qrRow { display: flex; justify-content: flex-start; margin-bottom: 6px; page-break-inside: avoid; }
+                        .qrRow { display: grid; grid-template-columns: 1fr 1fr 1fr; margin-bottom: 6px; page-break-inside: avoid; }
+      .qrCell { display: flex; flex-direction: column; min-width: 0; }
+      .qrCell.left   { align-items: flex-start; text-align: left; }
+.qrCell.center { align-items: center;     text-align: center; }
+.qrCell.right  { align-items: flex-end;   text-align: right; }
+.qrName { font-size: 11px; font-weight: 700; margin-top: 3px; max-width: 100%; overflow-wrap: anywhere; }
+.a5p .qrName, .a5l .qrName { font-size: 10px; }
       .qr { width: 90px; height: 90px; object-fit: contain; }
       .a5l .qr, .a5p .qr { width: 70px; height: 70px; }
 
@@ -735,9 +769,9 @@ export function buildInvoiceHtml(
         ${invoice.customer_gstin && gst ? `<div>GSTIN: ${esc(invoice.customer_gstin)}</div>` : ''}
       </div>
       <div class="meta">
-        ${gst ? `<div>SALES &nbsp;Bill No : ${esc(invoice.invoice_number)}</div>` : ''}
-        <div>Date : ${fmtDate(invoice.invoice_date)}</div>
-      </div>
+  ${gst ? `<div>SALES &nbsp;Bill No : ${esc(invoice.invoice_number)}</div>` : ''}
+  <div>Date : ${fmtDate(invoice.invoice_date)}${billedTime ? ` &nbsp;${billedTime}` : ''}</div>
+</div>
     </div>
 
     <table class="items">
@@ -779,6 +813,24 @@ export function buildInvoiceHtml(
 // End-to-end: fetch fresh data → build HTML → render PDF → share
 // ===========================================================
 
+async function urlToDataUri(url: string | null): Promise<string | null> {
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return url;
+    const blob = await res.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return url; // fall back to the normal URL
+  }
+}
+
+
 async function loadInvoiceHtml(
   invoiceId: string,
   options: PrintOptions
@@ -807,11 +859,24 @@ async function loadInvoiceHtml(
         print_size: invoiceSettings.print_size ?? 'A4',
         a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
         show_qr: invoiceSettings.show_qr ?? true,
-        qr_image_url: invoiceSettings.qr_image_url ?? null,
+        qrs: [
+          { url: invoiceSettings.qr_image_url ?? null, name: invoiceSettings.qr_name ?? '' },
+          { url: invoiceSettings.qr_image_url_2 ?? null, name: invoiceSettings.qr_name_2 ?? '' },
+          { url: invoiceSettings.qr_image_url_3 ?? null, name: invoiceSettings.qr_name_3 ?? '' },
+        ],
       }
       : {}),
     purity_names: purityNames,
   };
+
+  if (Array.isArray((display as any).qrs)) {
+    (display as any).qrs = await Promise.all(
+      (display as any).qrs.map(async (q: { url: string | null; name: string }) => ({
+        ...q,
+        url: await urlToDataUri(q.url),
+      }))
+    );
+  }
 
   const html = buildInvoiceHtml(invoice, shop, display, options);
 

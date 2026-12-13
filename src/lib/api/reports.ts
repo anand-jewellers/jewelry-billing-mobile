@@ -1,4 +1,4 @@
-// src/lib/api/report.ts
+// src/lib/api/reports.ts
 //
 // Sales report (dashboard) + Full Report (INV + REP + ORD + CP) in one file.
 //
@@ -74,6 +74,7 @@ export interface ReportInvoiceRow {
   id: string;
   invoice_number: string;
   invoice_date: string;
+  created_at?: string | null; // time the bill was saved (used for the billed time)
   grand_total: number;
   paid_amount: number;
   balance_amount: number;
@@ -127,7 +128,7 @@ export async function getSalesReport(range: ReportRange): Promise<ReportSummary>
   const { data, error } = await supabase
     .from('invoices')
     .select(
-      'id, invoice_number, invoice_date, grand_total, paid_amount, balance_amount, invoice_discount, payment_status, payment_mode, status, customer:customers(name), invoice_items(product_code, discount)'
+      'id, invoice_number, invoice_date, created_at, grand_total, paid_amount, balance_amount, invoice_discount, payment_status, payment_mode, status, customer:customers(name), invoice_items(product_code, discount)'
     )
     .in('status', REPORT_INVOICE_STATUSES)   // final bills only
     .is('cancelled_at', null)                // skip cancelled / deleted bills
@@ -141,6 +142,7 @@ export async function getSalesReport(range: ReportRange): Promise<ReportSummary>
     id: row.id,
     invoice_number: row.invoice_number,
     invoice_date: row.invoice_date,
+    created_at: row.created_at ?? null,
     grand_total: row.grand_total ?? 0,
     paid_amount: row.paid_amount ?? 0,
     balance_amount: row.balance_amount ?? 0,
@@ -303,6 +305,7 @@ export type LineKind = 'inv' | 'rep' | 'ord' | 'cp';
 export interface ReportLine {
   kind: LineKind;
   billNo: string;
+  time: string;        // billed time like "02:23 PM" ('' = none)
   date: string;        // ISO or YYYY-MM-DD (sorting)
   customer: string;
   metal: string;
@@ -334,14 +337,29 @@ export interface FullReport {
     orderReceived: number;
     totalReceived: number;
     purchasePaidOut: number;
+    invoicePayout: number; // money paid to customers on bills where old gold > new bill
     netCash: number;
   };
 }
 
 const num = (v: any) => Number(v) || 0;
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 // 2.500 -> "2.5 g", 10 -> "10 g", 4.22 -> "4.22 g"
 const plainNum = (n: number) => String(Number(n.toFixed(3)));
 const w3 = (n: number) => `${plainNum(n)} g`;
+
+/** "02:23 PM" in the device's local time. '' for date-only or invalid values. */
+function fmtTime12(value?: string | null): string {
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '';
+  let h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
+}
 
 /** "CP-2026..." stays as is; "1023" becomes "REP-1023". */
 function billLabel(prefix: string, no: unknown): string {
@@ -390,9 +408,46 @@ const singlePart = (rawMode: unknown, amount: number): PayPart[] => {
   return [{ mode: raw.toLowerCase() || 'unknown', label: modeText(raw) || 'Not specified', amount }];
 };
 
-function oldMetalLabel(ex: any): string {
-  const metal = pickText(ex, ['metal_name', 'metal', 'metal_type']);
-  const purity = pickText(ex, ['purity_name', 'purity_label', 'purity', 'claimed_purity']);
+// ---------------------------------------------------------------------------
+// Old metal (gold / silver) for exchange rows
+//
+// Exchange rows are saved with a purity_id but no metal name, so the metal is
+// looked up from purities -> metals. Without this every old item was labelled
+// "Old gold" and silver was counted as gold.
+// ---------------------------------------------------------------------------
+interface PurityMeta {
+  name: string;
+  metal: string;
+}
+
+async function loadPurityMeta(): Promise<Map<string, PurityMeta>> {
+  const map = new Map<string, PurityMeta>();
+  try {
+    const [pur, met] = await Promise.all([
+      supabase.from('purities').select('*'),
+      supabase.from('metals').select('id, name'),
+    ]);
+    if (pur.error) throw pur.error;
+    if (met.error) throw met.error;
+    const metalName = new Map((met.data ?? []).map((m: any) => [m.id, String(m.name ?? '')]));
+    for (const p of (pur.data ?? []) as any[]) {
+      map.set(p.id, { name: String(p.name ?? ''), metal: metalName.get(p.metal_id) ?? '' });
+    }
+  } catch (e) {
+    console.warn('[fullReport] purity lookup failed', e);
+  }
+  return map;
+}
+
+function oldMetalLabel(ex: any, purities: Map<string, PurityMeta>): string {
+  const meta = ex?.purity_id ? purities.get(ex.purity_id) : undefined;
+  const purity =
+    pickText(ex, ['purity_name', 'purity_label', 'purity', 'claimed_purity']) || meta?.name || '';
+  let metal = pickText(ex, ['metal_name', 'metal', 'metal_type']) || meta?.metal || '';
+  // last resort: the description / purity text says "silver"
+  if (!metal && /silver/i.test(`${ex?.description ?? ''} ${purity}`)) metal = 'Silver';
+  // don't print "Silver Silver 925"
+  if (metal && purity.toLowerCase().includes(metal.toLowerCase())) metal = '';
   return `${metal} ${purity}`.trim() || 'Old gold';
 }
 
@@ -471,14 +526,16 @@ interface InvoiceDetails {
   itemsByInv: Map<string, any[]>;
   exchByInv: Map<string, any[]>;
   remarksByInv: Map<string, string>;
+  exchTotalByInv: Map<string, number>;
 }
 
 async function fetchInvoiceDetails(invoiceIds: string[]): Promise<InvoiceDetails> {
   let itemsByInv = new Map<string, any[]>();
   const exchByInv = new Map<string, any[]>();
   const remarksByInv = new Map<string, string>();
+  const exchTotalByInv = new Map<string, number>();
 
-  if (!invoiceIds.length) return { itemsByInv, exchByInv, remarksByInv };
+  if (!invoiceIds.length) return { itemsByInv, exchByInv, remarksByInv, exchTotalByInv };
 
   const [items, invRows, exchRows] = await Promise.all([
     selectInChunks('invoice_items', 'invoice_id', invoiceIds),
@@ -493,6 +550,7 @@ async function fetchInvoiceDetails(invoiceIds: string[]): Promise<InvoiceDetails
   if (invRows.error) console.warn('[fullReport] invoices failed', invRows.error.message);
   for (const r of invRows.data) {
     remarksByInv.set(r.id, pickText(r, REMARK_KEYS));
+    exchTotalByInv.set(r.id, num(r.exchange_total));
     for (const k of EXCHANGE_JSON_KEYS) {
       if (Array.isArray(r[k]) && r[k].length) {
         exchByInv.set(r.id, r[k]);
@@ -507,7 +565,7 @@ async function fetchInvoiceDetails(invoiceIds: string[]): Promise<InvoiceDetails
     if (!exchByInv.has(id)) exchByInv.set(id, rows);
   });
 
-  return { itemsByInv, exchByInv, remarksByInv };
+  return { itemsByInv, exchByInv, remarksByInv, exchTotalByInv };
 }
 
 /**
@@ -537,7 +595,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
     : getSalesReport(range);
   const detailsPromise = salesPromise.then((s) => fetchInvoiceDetails(s.invoices.map((i) => i.id)));
 
-  const [sales, details, repData, ordData, cpData] = await Promise.all([
+  const [sales, details, repData, ordData, cpData, purities] = await Promise.all([
     salesPromise,
     detailsPromise,
     // created in range OR delivered in range: one query instead of two
@@ -570,20 +628,34 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
         .order('created_at', { ascending: true })
         .range(f, t)
     ),
+    loadPurityMeta(),
   ]);
 
-  const { itemsByInv, exchByInv, remarksByInv } = details;
+  const { itemsByInv, exchByInv, remarksByInv, exchTotalByInv } = details;
   const repCreated = repData.filter((r) => inRange(r.created_at));
   const repDelivered = repData.filter((r) => inRange(r.delivered_at));
 
   // ------------------------------------------------------------------
   // 1) INVOICES
   // ------------------------------------------------------------------
+  let invoicePayout = 0;
+
   for (const inv of sales.invoices) {
     const items = itemsByInv.get(inv.id) ?? [];
     const exch = exchByInv.get(inv.id) ?? [];
     const invRemarks = remarksByInv.get(inv.id) ?? '';
     const n = Math.max(items.length, exch.length, 1);
+
+    // Net bill = new total - old gold/silver. Negative => the shop pays the
+    // customer (plus any advance / chit fund the customer had already given).
+    // Same figure as "PAY TO CUSTOMER" on the printed invoice.
+    const exchTotal = exchTotalByInv.get(inv.id) || exch.reduce((s, e) => s + num(e.amount), 0);
+    const netBill = round2(num(inv.grand_total) - exchTotal);
+    const prepaid = inv.payment_parts
+      .filter((p) => p.mode === 'advance' || p.mode === 'chit_fund')
+      .reduce((s, p) => s + p.amount, 0);
+    const payout = netBill < 0 ? round2(prepaid - netBill) : 0;
+    invoicePayout += payout;
 
     for (let i = 0; i < n; i++) {
       const it = items[i];
@@ -603,6 +675,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
       lines.push({
         kind: 'inv',
         billNo: String(inv.invoice_number ?? '').trim(),
+        time: i === 0 ? fmtTime12(inv.created_at) : '',
         date: inv.invoice_date,
         customer: inv.customer_name,
         metal: it ? String(it.metal_name ?? it.metal ?? '').trim() || '—' : '—',
@@ -610,14 +683,19 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
         weight: wt > 0 ? w3(wt) : '',
         weightNum: wt,
         loc,
-        oldMetal: ex ? oldMetalLabel(ex) : '',
+        oldMetal: ex ? oldMetalLabel(ex, purities) : '',
         oldWeight: oldWt > 0 ? w3(oldWt) : '',
         oldWeightNum: oldWt,
-        paid: i === 0 ? inv.paid_amount : null,
-        flow: 'in',
+        paid: i === 0 ? (payout > 0 ? payout : inv.paid_amount) : null,
+        flow: payout > 0 ? 'out' : 'in',
         firstOfBill: i === 0,
-        payMode: i === 0 ? inv.payment_summary : '',
-        payParts: i === 0 ? inv.payment_parts : [],
+        payMode: i === 0 ? (payout > 0 ? 'Pay to Customer' : inv.payment_summary) : '',
+        payParts:
+          i === 0
+            ? payout > 0
+              ? [{ mode: 'payout', label: 'Pay to Customer', amount: payout }]
+              : inv.payment_parts
+            : [],
       });
     }
   }
@@ -636,6 +714,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
     lines.push({
       kind: 'rep',
       billNo: billLabel('REP', r.receipt_no),
+      time: fmtTime12(r.created_at),
       date: r.created_at,
       customer: r.customer_name ?? '',
       metal: '—',
@@ -662,6 +741,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
     lines.push({
       kind: 'rep',
       billNo: billLabel('REP', r.receipt_no),
+      time: fmtTime12(r.delivered_at),
       date: r.delivered_at,
       customer: r.customer_name ?? '',
       metal: '—',
@@ -693,6 +773,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
     lines.push({
       kind: 'ord',
       billNo: billLabel('ORD', o.order_number),
+      time: fmtTime12(o.created_at),
       date: o.created_at,
       customer: o.customer?.name ?? '',
       metal: `${o.metal ?? ''} ${o.purity ?? ''}`.trim() || '—',
@@ -733,6 +814,7 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
       lines.push({
         kind: 'cp',
         billNo: billLabel('CP', p.receipt_no),
+        time: i === 0 ? fmtTime12(p.created_at) : '',
         date: p.created_at,
         customer: p.customer_name ?? '',
         metal: '—',
@@ -778,7 +860,8 @@ export async function getFullReport(range: ReportRange, prefetched?: ReportSumma
       orderReceived,
       totalReceived,
       purchasePaidOut,
-      netCash: totalReceived - purchasePaidOut,
+      invoicePayout,
+      netCash: totalReceived - purchasePaidOut - invoicePayout,
     },
   };
 }

@@ -20,7 +20,7 @@ import { PageGuard } from '../../../src/components/PageGuard';
 import { ComponentGuard } from '../../../src/components/ComponentGuard';
 import {
   Search,
-  // Calendar,            // date filter disabled - only today's invoices are shown
+  Calendar,
   X,
   CalendarDays,
   FileText,
@@ -34,7 +34,7 @@ import {
   Wrench,
   Coins,
 } from 'lucide-react-native';
-// import { CalendarModal } from '../../../src/components/ui/DateFilter'; // date filter disabled
+import { CalendarModal } from '../../../src/components/ui/DateFilter';
 import { colors, spacing } from '../../../src/theme';
 import { useStaff } from '../../../src/context/StaffContext';
 import {
@@ -67,25 +67,24 @@ function money(n: number): string {
   return `₹${Number(n || 0).toLocaleString('en-IN')}`;
 }
 
-// UTC based (kept for the date filter below, which is currently disabled)
-// function toISODate(d: Date): string {
-//   return d.toISOString().slice(0, 10);
-// }
-
-// Today's date in the DEVICE's local time zone (YYYY-MM-DD).
+// Date -> YYYY-MM-DD in the DEVICE's local time zone.
 // toISOString() is UTC, which would give "yesterday" between 12:00 AM and
 // 5:30 AM in India, so the local parts are used instead.
-function getTodayISO(): string {
-  const d = new Date();
+function toISODate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
-// function shortDate(d: Date): string {
-//   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-// }
+// Today's date (local time zone, YYYY-MM-DD).
+function getTodayISO(): string {
+  return toISODate(new Date());
+}
+
+function shortDate(d: Date): string {
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+}
 
 function formatInvoiceDate(dateStr: string): string {
   if (!dateStr) return '—';
@@ -130,7 +129,7 @@ export default function InvoiceListScreen() {
   // stays open past midnight the list rolls over to the new day.
   const [todayISO, setTodayISO] = useState(getTodayISO());
 
-  // Which list is shown: today's invoices, or saved repair / service bills
+  // Which list is shown: invoices, or saved repair / service bills, or cash purchases
   const [view, setView] = useState<'invoices' | 'repairs' | 'purchases'>('invoices');
 
   // Start from the cached first page (if any) so there's no spinner on revisit.
@@ -177,12 +176,15 @@ export default function InvoiceListScreen() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Date range filter states - DISABLED (only today's invoices are shown)
-  // const [rangeStart, setRangeStart] = useState<Date | null>(null);
-  // const [rangeEnd, setRangeEnd] = useState<Date | null>(null);
-  // const [pickerOpen, setPickerOpen] = useState(false);
-  // const [tempStart, setTempStart] = useState<Date | undefined>(undefined);
-  // const [tempEnd, setTempEnd] = useState<Date | undefined>(undefined);
+  // Date range filter.
+  // No range picked (null)  -> only today's invoices are shown.
+  // Range picked            -> invoices in that range are shown.
+  const [rangeStart, setRangeStart] = useState<Date | null>(null);
+  const [rangeEnd, setRangeEnd] = useState<Date | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [tempStart, setTempStart] = useState<Date | undefined>(undefined);
+  const [tempEnd, setTempEnd] = useState<Date | undefined>(undefined);
+  const hasRange = rangeStart !== null && rangeEnd !== null;
 
   // Held bills (4-hour temporary estimates)
   const [heldList, setHeldList] = useState<HeldEstimate[]>([]);
@@ -205,11 +207,9 @@ export default function InvoiceListScreen() {
   // Ignore stale responses
   const reqId = useRef(0);
 
-  // Always today -> today (replaces the date range filter)
-  const fromISO = todayISO;
-  const toISO = todayISO;
-  // const fromISO = rangeStart ? toISODate(rangeStart) : '';
-  // const toISO = rangeEnd ? toISODate(rangeEnd) : '';
+  // Today by default, or the picked range
+  const fromISO = hasRange ? toISODate(rangeStart as Date) : todayISO;
+  const toISO = hasRange ? toISODate(rangeEnd as Date) : todayISO;
   const cacheKey = `${debouncedSearch}|${fromISO}|${toISO}|${currentPage}`;
 
   // Selection only makes sense for the page/filter currently on screen,
@@ -302,7 +302,7 @@ export default function InvoiceListScreen() {
 
   // Refresh when returning to this screen (e.g. after creating or editing an invoice).
   // Cached rows show instantly, then the fresh copy replaces them.
-  // Also re-checks today's date so the list rolls over after midnight.
+  // Also re-checks today's date so the default list rolls over after midnight.
   const fetchRef = useRef(fetchPage);
   fetchRef.current = fetchPage;
   const loadRepairsRef = useRef(loadRepairs);
@@ -344,46 +344,45 @@ export default function InvoiceListScreen() {
   );
 
   // ---------------------------------------------------------
-  // Date range picker handlers - DISABLED (only today's invoices are shown)
+  // Date range picker handlers
   // ---------------------------------------------------------
 
-  // const openPicker = () => {
-  //   setTempStart(rangeStart ?? undefined);
-  //   setTempEnd(rangeEnd ?? undefined);
-  //   setPickerOpen(true);
-  // };
+  const openPicker = () => {
+    setTempStart(rangeStart ?? undefined);
+    setTempEnd(rangeEnd ?? undefined);
+    setPickerOpen(true);
+  };
 
-  // const handleDayPress = (day: Date) => {
-  //   if (!tempStart || (tempStart && tempEnd)) {
-  //     setTempStart(day);
-  //     setTempEnd(undefined);
-  //     return;
-  //   }
-  //   if (day.getTime() < tempStart.getTime()) {
-  //     setTempStart(day);
-  //     setTempEnd(undefined);
-  //     return;
-  //   }
-  //   setTempEnd(day);
-  // };
+  const handleDayPress = (day: Date) => {
+    if (!tempStart || (tempStart && tempEnd)) {
+      setTempStart(day);
+      setTempEnd(undefined);
+      return;
+    }
+    if (day.getTime() < tempStart.getTime()) {
+      setTempStart(day);
+      setTempEnd(undefined);
+      return;
+    }
+    setTempEnd(day);
+  };
 
-  // const applyRange = () => {
-  //   setRangeStart(tempStart ?? null);
-  //   setRangeEnd(tempEnd ?? tempStart ?? null);
-  //   setCurrentPage(1);
-  //   setPickerOpen(false);
-  // };
+  const applyRange = () => {
+    setRangeStart(tempStart ?? null);
+    setRangeEnd(tempEnd ?? tempStart ?? null); // single tap = one day
+    setCurrentPage(1);
+    setPickerOpen(false);
+  };
 
-  // const clearRange = () => {
-  //   setRangeStart(null);
-  //   setRangeEnd(null);
-  //   setCurrentPage(1);
-  //   setPickerOpen(false);
-  // };
+  // Back to "today only"
+  const clearRange = () => {
+    setRangeStart(null);
+    setRangeEnd(null);
+    setCurrentPage(1);
+    setPickerOpen(false);
+  };
 
-  // const hasRange = rangeStart !== null && rangeEnd !== null;
-  // const hasFilters = debouncedSearch !== '' || hasRange;
-  const hasFilters = debouncedSearch !== '';
+  const hasFilters = debouncedSearch !== '' || hasRange;
 
   const handlePrevPage = () => {
     if (currentPage > 1) setCurrentPage((p) => p - 1);
@@ -574,7 +573,7 @@ export default function InvoiceListScreen() {
   return (
     <PageGuard pageKey="invoices">
       <View style={styles.screen}>
-        {/* Search Bar (the calendar button next to it is disabled below) */}
+        {/* Search Bar + date filter button (date filter is for the Invoices tab only) */}
         <View style={styles.toolbar}>
           <View style={styles.searchBar}>
             <Search size={18} color="#94A3B8" />
@@ -596,14 +595,15 @@ export default function InvoiceListScreen() {
             )}
           </View>
 
-          {/* Date filter button - DISABLED
-          <Pressable
-            style={[styles.calendarButton, hasRange && styles.calendarButtonActive]}
-            onPress={openPicker}
-          >
-            <Calendar size={20} color={hasRange ? colors.primary : '#334155'} />
-          </Pressable>
-          */}
+          {/* Date filter button */}
+          {view === 'invoices' && (
+            <Pressable
+              style={[styles.calendarButton, hasRange && styles.calendarButtonActive]}
+              onPress={openPicker}
+            >
+              <Calendar size={20} color={hasRange ? colors.primary : '#334155'} />
+            </Pressable>
+          )}
         </View>
 
         {/* Invoices / Repairs / Purchases switch.
@@ -645,8 +645,8 @@ export default function InvoiceListScreen() {
           </View>
         )}
 
-        {/* Active date filter pill - DISABLED
-        {hasRange && (
+        {/* Active date filter pill (tap X to go back to today only) */}
+        {view === 'invoices' && hasRange && (
           <View style={styles.activeFilterRow}>
             <View style={styles.activeFilterPill}>
               <Text style={styles.activeFilterText}>
@@ -658,7 +658,6 @@ export default function InvoiceListScreen() {
             </View>
           </View>
         )}
-        */}
 
         {/* Held Bills (invoices tab, needs New Invoice access) + Delete (admin, all tabs) */}
         {((view === 'invoices' && canNew) || (isAdmin && !selectMode)) && (
@@ -784,7 +783,7 @@ export default function InvoiceListScreen() {
           </View>
         </Modal>
 
-        {/* Date Range Modal - DISABLED
+        {/* Date Range Modal */}
         <CalendarModal
           visible={pickerOpen}
           onClose={() => setPickerOpen(false)}
@@ -796,7 +795,6 @@ export default function InvoiceListScreen() {
           title="Select date range"
           maximumDate={new Date()}
         />
-        */}
 
         {/* "+" menu: New Invoice / Repair & Service / Cash Purchase
             Each option only shows when the staff member has its access key. */}
@@ -882,7 +880,7 @@ export default function InvoiceListScreen() {
         {/* ===================== INVOICES TAB ===================== */}
         {view === 'invoices' && error && <Text style={styles.errorText}>{error}</Text>}
 
-        {/* Invoice List (today only) */}
+        {/* Invoice List (today by default, or the selected date range) */}
         {view === 'invoices' &&
           (loading ? (
             <ActivityIndicator color={colors.primary} style={{ marginTop: spacing.xl }} />
@@ -1031,7 +1029,7 @@ export default function InvoiceListScreen() {
               }
               ListEmptyComponent={
                 <Text style={styles.emptyText}>
-                  {hasFilters ? 'No invoices match your search.' : 'No invoices today.'}
+                  {hasFilters ? 'No invoices match your search / date.' : 'No invoices today.'}
                 </Text>
               }
             />
@@ -1121,7 +1119,9 @@ export default function InvoiceListScreen() {
               }}
               ListEmptyComponent={
                 <Text style={styles.emptyText}>
-                  {hasFilters ? 'No repair bills match your search.' : 'No repair bills yet.'}
+                  {debouncedSearch !== ''
+                    ? 'No repair bills match your search.'
+                    : 'No repair bills yet.'}
                 </Text>
               }
             />
@@ -1211,7 +1211,9 @@ export default function InvoiceListScreen() {
               }}
               ListEmptyComponent={
                 <Text style={styles.emptyText}>
-                  {hasFilters ? 'No purchases match your search.' : 'No cash purchases yet.'}
+                  {debouncedSearch !== ''
+                    ? 'No purchases match your search.'
+                    : 'No cash purchases yet.'}
                 </Text>
               }
             />
@@ -1287,7 +1289,7 @@ const styles = StyleSheet.create({
   segText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
   segTextOn: { color: '#0F172A', fontWeight: '700' },
 
-  // Date filter styles - kept for when the date filter is turned back on
+  // Date filter
   calendarButton: {
     width: 48,
     height: 48,

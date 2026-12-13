@@ -134,7 +134,11 @@ export default function InvoiceDetailScreen() {
             print_size: invoiceSettings.print_size ?? 'A4',
             a5_orientation: invoiceSettings.a5_orientation ?? 'landscape',
             show_qr: invoiceSettings.show_qr ?? true,
-            qr_image_url: invoiceSettings.qr_image_url ?? null,
+            qrs: [
+              { url: invoiceSettings.qr_image_url ?? null, name: invoiceSettings.qr_name ?? '' },
+              { url: invoiceSettings.qr_image_url_2 ?? null, name: invoiceSettings.qr_name_2 ?? '' },
+              { url: invoiceSettings.qr_image_url_3 ?? null, name: invoiceSettings.qr_name_3 ?? '' },
+            ],
           });
         }
       })
@@ -576,107 +580,107 @@ function ItemCard({ item, index }: { item: InvoiceItemDetail; index: number }) {
 
       {open && (
         <>
-      <View style={styles.chipRow}>
-        {item.product_code ? <Chip text={item.product_code} /> : null}
-      </View>
+          <View style={styles.chipRow}>
+            {item.product_code ? <Chip text={item.product_code} /> : null}
+          </View>
 
-      {/* Weights */}
-      {!isPiece && (
-        <View style={styles.statStrip}>
-          <Stat label="Gross" value={grams(gross)} />
-          <Stat label="Stone / less" value={grams(less)} />
-          <Stat label="Net" value={grams(net)} strong />
-        </View>
-      )}
+          {/* Weights */}
+          {!isPiece && (
+            <View style={styles.statStrip}>
+              <Stat label="Gross" value={grams(gross)} />
+              <Stat label="Stone / less" value={grams(less)} />
+              <Stat label="Net" value={grams(net)} strong />
+            </View>
+          )}
 
-      <View style={styles.rows}>
-        {isPiece ? (
-          <DRow label="Pricing" value="Piece rate" />
-        ) : (
-          <>
-            <DRow label="Rate / gram" value={money(item.metal_rate)} />
-            <DRow label="Metal value" value={money(item.metal_value)} />
-          </>
-        )}
+          <View style={styles.rows}>
+            {isPiece ? (
+              <DRow label="Pricing" value="Piece rate" />
+            ) : (
+              <>
+                <DRow label="Rate / gram" value={money(item.metal_rate)} />
+                <DRow label="Metal value" value={money(item.metal_value)} />
+              </>
+            )}
 
-        {num(item.making_charge_amount) > 0 && (
-          <DRow
-            label={
-              makingIsPercent
-                ? `Making charge (${num(item.making_charge_value)}%)`
-                : String(item.making_charge_type) === 'per_gram'
-                  ? `Making charge (₹${num(item.making_charge_value)}/g)`
-                  : 'Making charge'
-            }
-            value={money(item.making_charge_amount)}
-          />
-        )}
+            {num(item.making_charge_amount) > 0 && (
+              <DRow
+                label={
+                  makingIsPercent
+                    ? `Making charge (${num(item.making_charge_value)}%)`
+                    : String(item.making_charge_type) === 'per_gram'
+                      ? `Making charge (₹${num(item.making_charge_value)}/g)`
+                      : 'Making charge'
+                }
+                value={money(item.making_charge_amount)}
+              />
+            )}
 
-        {vaLine && num(vaLine.amount) >= 0 && (
-          <DRow
-            label={
-              String(vaLine.calculation_type) === 'percentage'
-                ? `Value added (${num(vaLine.value)}%)`
-                : 'Value added'
-            }
-            value={money(num(vaLine.amount) * qty)}
-          />
-        )}
+            {vaLine && num(vaLine.amount) >= 0 && (
+              <DRow
+                label={
+                  String(vaLine.calculation_type) === 'percentage'
+                    ? `Value added (${num(vaLine.value)}%)`
+                    : 'Value added'
+                }
+                value={money(num(vaLine.amount) * qty)}
+              />
+            )}
 
-        {otherLines.map((c) => (
-          <DRow key={c.id} label={c.charge_name} value={money(num(c.amount) * qty)} />
-        ))}
+            {otherLines.map((c) => (
+              <DRow key={c.id} label={c.charge_name} value={money(num(c.amount) * qty)} />
+            ))}
 
-        {num(item.discount) > 0 && <DRow label="Item discount" value={money(-num(item.discount))} negative />}
-      </View>
+            {num(item.discount) > 0 && <DRow label="Item discount" value={money(-num(item.discount))} negative />}
+          </View>
 
-      {/* Stone details */}
-      {hasStoneInfo && (
-        <View style={[styles.detailBox, { backgroundColor: STONE_BG }]}>
-          <Text style={[styles.detailTitle, { color: STONE_FG }]}>Stone details</Text>
-          {stoneNames.length > 0 && (
-            <View style={styles.chipRow}>
-              {stoneNames.map((s) => (
-                <Chip key={s} text={s} bg="#fff" fg={STONE_FG} />
+          {/* Stone details */}
+          {hasStoneInfo && (
+            <View style={[styles.detailBox, { backgroundColor: STONE_BG }]}>
+              <Text style={[styles.detailTitle, { color: STONE_FG }]}>Stone details</Text>
+              {stoneNames.length > 0 && (
+                <View style={styles.chipRow}>
+                  {stoneNames.map((s) => (
+                    <Chip key={s} text={s} bg="#fff" fg={STONE_FG} />
+                  ))}
+                </View>
+              )}
+              {less > 0 && <DRow label="Stone weight" value={grams(less)} />}
+              {stoneLine && <DRow label="Stone charges" value={money(num(stoneLine.amount) * qty)} />}
+            </View>
+          )}
+
+          {/* Diamond details */}
+          {hasDiamond && (
+            <View style={[styles.detailBox, { backgroundColor: DIAMOND_BG }]}>
+              <Text style={[styles.detailTitle, { color: DIAMOND_FG }]}>Diamond details</Text>
+              {diamondLines.map((c) => (
+                <View key={c.id}>
+                  <DRow label="Diamond weight" value={`${diamondWeightText(c.charge_name)}`.replace(/\s*ct$/i, '') + ' ct'} />
+                  <DRow label="Diamond amount" value={money(num(c.amount) * qty)} />
+                </View>
               ))}
             </View>
           )}
-          {less > 0 && <DRow label="Stone weight" value={grams(less)} />}
-          {stoneLine && <DRow label="Stone charges" value={money(num(stoneLine.amount) * qty)} />}
-        </View>
-      )}
 
-      {/* Diamond details */}
-      {hasDiamond && (
-        <View style={[styles.detailBox, { backgroundColor: DIAMOND_BG }]}>
-          <Text style={[styles.detailTitle, { color: DIAMOND_FG }]}>Diamond details</Text>
-          {diamondLines.map((c) => (
-            <View key={c.id}>
-              <DRow label="Diamond weight" value={`${diamondWeightText(c.charge_name)}`.replace(/\s*ct$/i, '') + ' ct'} />
-              <DRow label="Diamond amount" value={money(num(c.amount) * qty)} />
+          {/* Totals */}
+          <View style={styles.rows}>
+            <View style={styles.rule} />
+            {taxAmount > 0 && (
+              <>
+                <DRow label="Amount before GST" value={money(taxable)} />
+                <DRow label="GST" value={money(taxAmount)} />
+              </>
+            )}
+            <DRow label="Item total" value={money(total)} bold />
+          </View>
+
+          {item.remark ? (
+            <View style={styles.itemRemark}>
+              <Text style={styles.itemRemarkLabel}>LOC / Remark</Text>
+              <Text style={styles.itemRemarkText}>{item.remark}</Text>
             </View>
-          ))}
-        </View>
-      )}
-
-      {/* Totals */}
-      <View style={styles.rows}>
-        <View style={styles.rule} />
-        {taxAmount > 0 && (
-          <>
-            <DRow label="Amount before GST" value={money(taxable)} />
-            <DRow label="GST" value={money(taxAmount)} />
-          </>
-        )}
-        <DRow label="Item total" value={money(total)} bold />
-      </View>
-
-      {item.remark ? (
-        <View style={styles.itemRemark}>
-          <Text style={styles.itemRemarkLabel}>LOC / Remark</Text>
-          <Text style={styles.itemRemarkText}>{item.remark}</Text>
-        </View>
-      ) : null}
+          ) : null}
         </>
       )}
     </View>

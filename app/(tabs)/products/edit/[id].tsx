@@ -401,9 +401,6 @@ function EditProductScreenInner() {
       if (bad) return 'Each diamond row needs both a size and an amount';
     }
     if (hasHuid === 'yes' && !huid.trim()) return 'Enter the HUID or select No';
-    const remainingImages =
-      existingImages.filter((img) => !removedImageIds.includes(img.id)).length + newImages.length;
-    if (remainingImages === 0) return 'Add at least one photo';
     return null;
   }
 
@@ -454,8 +451,8 @@ function EditProductScreenInner() {
         id,
         isDiamond
           ? diamonds
-              .filter((d) => d.size.trim())
-              .map((d) => ({ size: d.size.trim(), amount: parseFloat(d.amount) || 0 }))
+            .filter((d) => d.size.trim())
+            .map((d) => ({ size: d.size.trim(), amount: parseFloat(d.amount) || 0 }))
           : []
       );
 

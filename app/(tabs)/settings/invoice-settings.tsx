@@ -16,8 +16,7 @@ import { compressImageUnder50KB } from '../../../src/lib/imageCompression';
 
 const QR_BUCKET = 'company-assets';
 
-async function uploadQrToStorage(localUri: string): Promise<string> {
-  // QR needs to stay sharp, so keep it larger than the logo
+async function uploadQrToStorage(localUri: string, slot: number): Promise<string> {
   const small = await compressImageUnder50KB(localUri, {
     startWidth: 500,
     minWidth: 300,
@@ -32,7 +31,7 @@ async function uploadQrToStorage(localUri: string): Promise<string> {
     bytes = await new File(small.uri).bytes();
   }
 
-  const path = 'qr/invoice-qr.jpg';
+  const path = `qr/invoice-qr-${slot}.jpg`;
   const { error } = await supabase.storage
     .from(QR_BUCKET)
     .upload(path, bytes, { contentType: 'image/jpeg', upsert: true });
@@ -41,6 +40,12 @@ async function uploadQrToStorage(localUri: string): Promise<string> {
   const { data } = supabase.storage.from(QR_BUCKET).getPublicUrl(path);
   return `${data.publicUrl}?v=${Date.now()}`;
 }
+
+const QR_SLOTS = [
+  { title: 'QR 1 (Left)', url: 'qr_image_url', name: 'qr_name' },
+  { title: 'QR 2 (Center)', url: 'qr_image_url_2', name: 'qr_name_2' },
+  { title: 'QR 3 (Right)', url: 'qr_image_url_3', name: 'qr_name_3' },
+] as const;
 
 
 
@@ -60,7 +65,11 @@ const emptyForm: Omit<InvoiceSettings, 'id'> = {
   print_size: 'A4',
   a5_orientation: 'landscape',
   qr_image_url: null,
-  show_qr: true,
+  qr_name: '',
+  qr_image_url_2: null,
+  qr_name_2: '',
+  qr_image_url_3: null,
+  qr_name_3: '',
 };
 
 export default function InvoiceSettingsScreen() {
@@ -77,7 +86,7 @@ export default function InvoiceSettingsScreen() {
       .finally(() => setLoading(false));
   }, []);
 
-  const pickQr = async () => {
+  const pickQr = async (key: (typeof QR_SLOTS)[number]['url']) => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       setError('Photo library permission was denied.');
@@ -91,21 +100,25 @@ export default function InvoiceSettingsScreen() {
     if (r.canceled || !r.assets?.[0]?.uri) return;
     setError(null);
     setSaved(false);
-    setForm((f) => ({ ...f, qr_image_url: r.assets[0].uri }));
+    setForm((f) => ({ ...f, [key]: r.assets[0].uri }));
   };
 
-  const removeQr = () => setForm((f) => ({ ...f, qr_image_url: null }));
+  const removeQr = (key: (typeof QR_SLOTS)[number]['url']) =>
+    setForm((f) => ({ ...f, [key]: null }));
 
   const handleSave = async () => {
     setError(null);
     setSaved(false);
     setSaving(true);
     try {
-      let qrUrl = form.qr_image_url;
-      if (qrUrl && /^(file:|content:|blob:|ph:)/.test(qrUrl)) {
-        qrUrl = await uploadQrToStorage(qrUrl);
+      const next: any = { ...form };
+      for (let i = 0; i < QR_SLOTS.length; i++) {
+        const key = QR_SLOTS[i].url;
+        const val = next[key] as string | null;
+        if (val && /^(file:|content:|blob:|ph:)/.test(val)) {
+          next[key] = await uploadQrToStorage(val, i + 1);
+        }
       }
-      const next = { ...form, qr_image_url: qrUrl };
       await updateInvoiceSettings(next);
       setForm(next);
       setSaved(true);
@@ -198,26 +211,39 @@ export default function InvoiceSettingsScreen() {
       </Card>
 
       <Card style={{ marginTop: spacing.lg }}>
-        <Text style={styles.sectionTitle}>Payment QR Code</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-          <View style={styles.qrBox}>
-            {form.qr_image_url ? (
-              <Image source={{ uri: form.qr_image_url }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
-            ) : (
-              <Text style={{ color: colors.textMuted, fontSize: 11 }}>No QR</Text>
-            )}
-          </View>
-          <View style={{ flex: 1, gap: spacing.sm }}>
-            <Pressable onPress={pickQr}>
-              <Text style={styles.linkText}>{form.qr_image_url ? 'Change QR Image' : 'Import QR Image'}</Text>
-            </Pressable>
-            {form.qr_image_url ? (
-              <Pressable onPress={removeQr}>
-                <Text style={[styles.linkText, { color: '#DC2626' }]}>Remove</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
+        <Text style={styles.sectionTitle}>Payment QR Codes</Text>
+        {QR_SLOTS.map((slot) => {
+          const url = (form as any)[slot.url] as string | null;
+          return (
+            <View key={slot.url} style={{ marginBottom: spacing.md }}>
+              <Text style={[styles.sectionTitle, { fontWeight: '600' }]}>{slot.title}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+                <View style={styles.qrBox}>
+                  {url ? (
+                    <Image source={{ uri: url }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
+                  ) : (
+                    <Text style={{ color: colors.textMuted, fontSize: 11 }}>No QR</Text>
+                  )}
+                </View>
+                <View style={{ flex: 1, gap: spacing.sm }}>
+                  <Input
+                    label="QR Name"
+                    value={((form as any)[slot.name] as string) ?? ''}
+                    onChangeText={(v) => setForm((f) => ({ ...f, [slot.name]: v }))}
+                  />
+                  <Pressable onPress={() => pickQr(slot.url)}>
+                    <Text style={styles.linkText}>{url ? 'Change QR Image' : 'Import QR Image'}</Text>
+                  </Pressable>
+                  {url ? (
+                    <Pressable onPress={() => removeQr(slot.url)}>
+                      <Text style={[styles.linkText, { color: '#DC2626' }]}>Remove</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+          );
+        })}
         <ToggleRow
           label="Print QR on bill"
           value={form.show_qr}

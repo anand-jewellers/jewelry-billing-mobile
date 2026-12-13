@@ -238,9 +238,10 @@ function lineRow(l: ReportLine, span: number): string {
         ? `<span class="out">- ${inr(l.paid)}</span>`
         : inr(l.paid);
 
-  // Bill No, Paid Amount and Payment Mode are drawn once per bill, spanning all its rows
+  // Bill No (+ small billed time), Paid Amount and Payment Mode are drawn once per bill, spanning all its rows
   const merged = l.firstOfBill
-    ? `<td rowspan="${span}" class="merged"><div class="bill">${esc(l.billNo)}</div></td>`
+    ? `<td rowspan="${span}" class="merged"><div class="bill">${esc(l.billNo )}${l.time ? ` <span class="billTime">${esc(l.time)}</span>` : ''
+    }</div></td>`
     : '';
 
   // e.g. "Cash: 5,000" / "UPI: 3,000" (falls back to the plain mode text)
@@ -285,10 +286,6 @@ function sectionHtml(report: FullReport, s: (typeof SECTIONS)[number]): string {
   const rows = report.lines.filter((l) => l.kind === s.kind);
   if (!rows.length) return '';
 
-  const isOut = s.kind === 'cp';
-  const sum = sumOf(rows, (l) => l.paid ?? 0);
-  const money = (n: number) => (isOut ? `<span class="out">- ${inr(n)}</span>` : inr(n));
-
   // ---- weights (Gold / Silver separate) ----
   const newW = weightBlock(s.newTitle, weightsByMetal(rows, (l) => l.metal, (l) => l.weightNum));
   const oldW = weightBlock(s.oldTitle, weightsByMetal(rows, (l) => l.oldMetal, (l) => l.oldWeightNum));
@@ -297,20 +294,32 @@ function sectionHtml(report: FullReport, s: (typeof SECTIONS)[number]): string {
       ? `<div class="sumBox"><div class="sumHead" style="background:${s.color}">Weight summary</div>${newW}${oldW}</div>`
       : '';
 
-  // ---- payments (credit = balance owed, not money received) ----
-  const modes = sumByMode(rows);
-  const credit = modes.find((m) => m.mode === 'credit');
-  const received = modes.filter((m) => m.mode !== 'credit');
-  const modeSum = received.reduce((a, m) => a + m.amount, 0);
-  const diff = sum - modeSum;
+  // ---- payments ----
+  // "in"  = received from the customer
+  // "out" = paid to the customer (cash purchases, and invoices where old gold > new bill)
+  // credit = balance owed, not money received
+  const inRows = rows.filter((l) => l.flow === 'in');
+  const outRows = rows.filter((l) => l.flow === 'out');
+  const sumIn = sumOf(inRows, (l) => l.paid ?? 0);
+  const sumOut = sumOf(outRows, (l) => l.paid ?? 0);
+
+  const modesIn = sumByMode(inRows);
+  const credit = modesIn.find((m) => m.mode === 'credit');
+  const received = modesIn.filter((m) => m.mode !== 'credit');
+  const modesOut = sumByMode(outRows);
+
+  const red = (n: number) => `<span class="out">- ${inr(n)}</span>`;
+  const sline = (label: string, value: string) =>
+    `<div class="sumLine"><span>${esc(label)}</span><span>${value}</span></div>`;
 
   const payBox = `
     <div class="sumBox">
       <div class="sumHead" style="background:${s.color}">Payment summary</div>
-      ${received
-      .map((m) => `<div class="sumLine"><span>${esc(m.label)}</span><span>${money(m.amount)}</span></div>`)
-      .join('')}
-      <div class="sumLine sumTotal"><span>${isOut ? 'Total paid out' : 'Total received'}</span><span>${money(sum)}</span></div>
+      ${received.map((m) => sline(m.label, inr(m.amount))).join('')}
+      ${inRows.length ? `<div class="sumLine sumTotal"><span>Total received</span><span>${inr(sumIn)}</span></div>` : ''}
+      ${modesOut.map((m) => sline(m.label, red(m.amount))).join('')}
+      ${outRows.length ? `<div class="sumLine sumTotal"><span>Total paid out</span><span>${red(sumOut)}</span></div>` : ''}
+      ${inRows.length && outRows.length ? `<div class="sumLine sumStrong"><span>Net</span><span>${inr(sumIn - sumOut)}</span></div>` : ''}
       ${credit ? `<div class="sumLine sumNote"><span>Credit (balance, not received)</span><span>${inr(credit.amount)}</span></div>` : ''}
     </div>`;
 
@@ -355,7 +364,7 @@ function modeSummaryHtml(report: FullReport): string {
 
   return `
     <table class="modeSummary">
-      <tr><th>Payment mode</th><th>Received</th><th>Paid out (CP)</th><th>Net</th></tr>
+      <tr><th>Payment mode</th><th>Received</th><th>Paid out</th><th>Net</th></tr>
       ${rows}
       <tr class="grand"><td>Total</td><td>${inr(tr)}</td><td><span class="out">- ${inr(to)}</span></td><td>${inr(tr - to)}</td></tr>
     </table>`;
@@ -428,8 +437,8 @@ function buildReportHtml(report: FullReport, shop: ShopDetails, logoSrc: string)
           font-size: 8px; text-transform: uppercase; color: #444; }
         table.data td { padding: 4px 3px; border: 1px solid #eee; vertical-align: top; word-break: break-word; }
         table.data tr.first td { border-top: 1px solid #cfd4e2; }
-        col.cMetal { width: 7%; } col.cBill { width: 13%; } col.cProd { width: 16%; } col.cWt { width: 8%; }
-        col.cLoc { width: 13%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.cPaid { width: 11%; } col.cMode { width: 15%; }
+        col.cMetal { width: 7%; } col.cBill { width: 17%; } col.cProd { width: 14%; } col.cWt { width: 8%; }
+        col.cLoc { width: 11%; } col.cOld { width: 9%; } col.cOldWt { width: 8%; } col.cPaid { width: 11%; } col.cMode { width: 15%; }
 
         tr.colHead { break-after: avoid; page-break-after: avoid; }
         table.data tr.summaryRow td { border: none; padding: 6px 0 0 0; }
@@ -442,6 +451,7 @@ function buildReportHtml(report: FullReport, shop: ShopDetails, logoSrc: string)
         .sumTotal { font-weight: 700; font-size: 10px; background: #f6f7fb; border-top: 2px solid #ccc; }
         .sumNote { color: #777; font-size: 8.5px; }
         .bill { font-weight: 700; color: #1a2a5e; }
+        .billTime { font-size: 9px; font-weight: 600; color: #777; white-space: nowrap; margin-left: 6px; }
         .small { font-size: 8px; color: #777; margin-top: 1px; }
         .num { text-align: right; }
         .strong { font-weight: 700; }

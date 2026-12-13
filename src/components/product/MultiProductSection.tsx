@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, Pressable, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ScrollView, Platform, StyleSheet } from 'react-native';
 import { Plus, X } from 'lucide-react-native';
 import { colors, spacing } from '../../theme';
 import { CollapsibleCard } from '../ui/CollapsibleCard';
+import { MultiSelectField } from '../ui/MultiSelectField';
 
 export type MultiRow = {
   key: string; name: string; brand: string; hsn: string; huid: string;
@@ -30,8 +31,34 @@ const FIELDS = [
 type FK = (typeof FIELDS)[number]['key'];
 type Vals = Record<FK, string>;
 
+// Dropdown options for the "Common for all products" selector.
+const FIELD_OPTIONS = FIELDS.map((f) => ({ id: f.key as string, label: f.label }));
+
+// Grid layout. Up to FIT_COLS columns always fit the screen. With more columns,
+// mobile / tablet scroll sideways (fixed widths) and web squeezes them to fit.
+const FIT_COLS = 5;
+const COL_W = { idx: 24, name: 120, weight: 84, dyn: 84, del: 28 };
+const COL_GAP = 6;
+
+// Short column headings for the grid.
+const SHORT: Record<FK, string> = {
+  name: 'Name', brand: 'Brand', hsn: 'HSN', va: 'VA %', making: 'Making',
+  stone: 'Stone', other: 'Other', huid: 'HUID', size: 'Size', design: 'Design',
+};
+
+// Text shown in a grid cell for a given field.
+const cellText = (r: MultiRow, k: FK): string => {
+  switch (k) {
+    case 'va': return r.va ? `${r.va}%` : '—';
+    case 'making': return r.making ? `₹${r.making}` : '—';
+    case 'stone': return r.stone ? r.stone.toFixed(3) : '—';
+    case 'other': return r.other ? r.other.toFixed(3) : '—';
+    default: return r[k] || '—';
+  }
+};
+
 const blank = (): Vals => ({
-  name: '', brand: '', hsn: '7113', va: '', making: '',
+  name: '', brand: '', hsn: '', va: '', making: '',
   stone: '', other: '', huid: '', size: '', design: '',
 });
 
@@ -85,8 +112,13 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     setDraft((p) => (p.making === mc ? p : { ...p, making: mc }));
   }, [is916, net, common.making]);
 
-  function toggleCommon(k: FK) {
-    setCommon((p) => ({ ...p, [k]: !p[k] }));
+  // Dropdown selection -> common flags.
+  const commonIds = FIELDS.filter((f) => common[f.key]).map((f) => f.key as string);
+
+  function onCommonChange(ids: string[]) {
+    setCommon(
+      Object.fromEntries(FIELDS.map((f) => [f.key, ids.includes(f.key)])) as Record<FK, boolean>
+    );
   }
 
   function addRow() {
@@ -109,8 +141,12 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     };
     onChange([...rows, row]);
 
-    // clear only the per-product fields; keep VA default
-    setDraft({ ...blank(), va: draft.va });
+    // Clear the per-product fields. A per-product VA goes back to its default
+    // (13 for 91.6, else empty) so the next product starts fresh. A common VA
+    // is left alone because it is meant to stay the same.
+    const defaultVa = is916 ? String(DEFAULT_VA) : '';
+    setDraft({ ...blank(), va: common.va ? draft.va : defaultVa });
+    if (!common.va) vaEdited.current = false;
     setGross('');
     makingEdited.current = false;
 
@@ -122,6 +158,16 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
   const commonFields = FIELDS.filter((f) => common[f.key]);
   const perFields = FIELDS.filter((f) => !common[f.key]);
   const totalNet = rows.reduce((s, r) => s + r.net, 0);
+
+  // Grid: #, Name, Weight are fixed. Then one column per per-product
+  // (non-common) field. Name is already fixed, so it is skipped.
+  const dynamicFields = FIELDS.filter((f) => !common[f.key] && f.key !== 'name');
+  const totalCols = 3 + dynamicFields.length;
+  const scrollGrid = Platform.OS !== 'web' && totalCols > FIT_COLS;
+  const colW = (w: number, flex: number) => (scrollGrid ? { width: w } : { flex });
+  const gridWidth =
+    COL_W.idx + COL_W.name + COL_W.weight + dynamicFields.length * COL_W.dyn + COL_W.del +
+    COL_GAP * (totalCols + 1);
 
   // Keyboard order for the "New product" card:
   //   gross -> each per-product field (in order) -> Enter on the last one adds the row.
@@ -148,7 +194,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
           keyboardType={f.num ? 'decimal-pad' : 'default'}
           value={get(f.key)}
           onChangeText={(v) => set(f.key, v)}
-          selectTextOnFocus
           {...(chained
             ? {
                 returnKeyType: isLast ? 'done' : 'next',
@@ -161,25 +206,59 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     );
   };
 
+  const gridTable = (
+    <>
+      <View style={[styles.gridRow, styles.gridHead]}>
+        <Text style={[styles.th, { width: COL_W.idx }]}>#</Text>
+        <Text style={[styles.th, colW(COL_W.name, 1.5)]}>Name</Text>
+        <Text style={[styles.th, styles.right, colW(COL_W.weight, 1)]}>Net Weight</Text>
+        {dynamicFields.map((f) => (
+          <Text key={f.key} style={[styles.th, styles.right, colW(COL_W.dyn, 1)]} numberOfLines={1}>
+            {SHORT[f.key]}
+          </Text>
+        ))}
+        <View style={{ width: COL_W.del }} />
+      </View>
+
+      {rows.map((r, i) => (
+        <View key={r.key} style={styles.gridRow}>
+          <Text style={[styles.td, { width: COL_W.idx }]}>{i + 1}</Text>
+          <Text style={[styles.td, colW(COL_W.name, 1.5)]} numberOfLines={1}>{r.name}</Text>
+          <View style={[{ alignItems: 'flex-end' }, colW(COL_W.weight, 1)]}>
+            <Text style={styles.td}>{r.net.toFixed(3)}</Text>
+            <Text style={styles.subTd}>G {r.gross.toFixed(3)}</Text>
+          </View>
+          {dynamicFields.map((f) => (
+            <Text key={f.key} style={[styles.td, styles.right, colW(COL_W.dyn, 1)]} numberOfLines={1}>
+              {cellText(r, f.key)}
+            </Text>
+          ))}
+          <TouchableOpacity
+            style={{ width: COL_W.del, alignItems: 'center' }}
+            hitSlop={8}
+            onPress={() => onChange(rows.filter((x) => x.key !== r.key))}
+          >
+            <X size={16} color="#DC2626" />
+          </TouchableOpacity>
+        </View>
+      ))}
+    </>
+  );
+
   return (
     <>
-      {/* Which fields are common (collapsible) */}
+      {/* Which fields are common (collapsible, dropdown multi-select) */}
       <CollapsibleCard
         title="Common for all products"
-        hint="Tap a field to make it common (green) or per-product."
+        hint="Select the fields that are the same for every product."
         summary={commonFields.length ? commonFields.map((f) => f.label).join(', ') : 'Nothing common'}
       >
-        <View style={styles.chipWrap}>
-          {FIELDS.map((f) => (
-            <Pressable
-              key={f.key}
-              onPress={() => toggleCommon(f.key)}
-              style={[styles.chip, common[f.key] && styles.chipOn]}
-            >
-              <Text style={[styles.chipText, common[f.key] && styles.chipTextOn]}>{f.label}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <MultiSelectField
+          options={FIELD_OPTIONS}
+          values={commonIds}
+          onChange={onCommonChange}
+          placeholder="Select common fields"
+        />
         {commonFields.length > 0 && (
           <View style={{ marginTop: spacing.md }}>{commonFields.map((f) => renderInput(f))}</View>
         )}
@@ -222,33 +301,12 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
         </View>
         {rows.length === 0 ? (
           <Text style={styles.empty}>Nothing added yet.</Text>
+        ) : scrollGrid ? (
+          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+            <View style={{ minWidth: gridWidth }}>{gridTable}</View>
+          </ScrollView>
         ) : (
-          <>
-            <View style={[styles.gridRow, styles.gridHead]}>
-              <Text style={[styles.th, { width: 22 }]}>#</Text>
-              <Text style={[styles.th, { flex: 1.6 }]}>Name</Text>
-              <Text style={[styles.th, styles.right, { flex: 1 }]}>Gross</Text>
-              <Text style={[styles.th, styles.right, { flex: 1 }]}>Net</Text>
-              <Text style={[styles.th, styles.right, { flex: 1 }]}>Making</Text>
-              <View style={{ width: 28 }} />
-            </View>
-            {rows.map((r, i) => (
-              <View key={r.key} style={styles.gridRow}>
-                <Text style={[styles.td, { width: 22 }]}>{i + 1}</Text>
-                <Text style={[styles.td, { flex: 1.6 }]} numberOfLines={1}>{r.name}</Text>
-                <Text style={[styles.td, styles.right, { flex: 1 }]}>{r.gross.toFixed(3)}</Text>
-                <Text style={[styles.td, styles.right, { flex: 1 }]}>{r.net.toFixed(3)}</Text>
-                <Text style={[styles.td, styles.right, { flex: 1 }]}>₹{r.making}</Text>
-                <TouchableOpacity
-                  style={{ width: 28, alignItems: 'center' }}
-                  hitSlop={8}
-                  onPress={() => onChange(rows.filter((x) => x.key !== r.key))}
-                >
-                  <X size={16} color="#DC2626" />
-                </TouchableOpacity>
-              </View>
-            ))}
-          </>
+          gridTable
         )}
       </View>
     </>
@@ -269,14 +327,6 @@ const styles = StyleSheet.create({
     paddingVertical: 11, paddingHorizontal: spacing.md, fontSize: 15,
     color: colors.text, backgroundColor: colors.background,
   },
-  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background,
-  },
-  chipOn: { backgroundColor: '#DCFCE7', borderColor: '#16A34A' },
-  chipText: { fontSize: 12, color: colors.textMuted, fontWeight: '600' },
-  chipTextOn: { color: '#166534' },
   netBanner: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     backgroundColor: '#FFFBEB', borderRadius: 10, borderWidth: 1, borderColor: '#FDE68A',
@@ -292,11 +342,12 @@ const styles = StyleSheet.create({
   gridTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
   gridRow: {
     flexDirection: 'row', alignItems: 'center', paddingVertical: 8,
-    borderBottomWidth: 1, borderBottomColor: colors.border, gap: 6,
+    borderBottomWidth: 1, borderBottomColor: colors.border, gap: COL_GAP,
   },
   gridHead: { marginTop: spacing.sm },
   th: { fontSize: 11, fontWeight: '700', color: colors.textMuted },
   td: { fontSize: 13, color: colors.text },
+  subTd: { fontSize: 10, color: colors.textMuted },
   right: { textAlign: 'right' },
   empty: { color: colors.textMuted, fontSize: 12, fontStyle: 'italic', marginTop: spacing.sm },
 });
