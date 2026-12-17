@@ -614,6 +614,10 @@ export function buildInvoiceHtml(
   const amountToPay = customerGetsMoney ? 0 : round2(Math.max(0, f.netBillAmount - prepaidTotal));
   const balanceDue = customerGetsMoney ? 0 : round2(Math.max(0, amountToPay - receivedTotal));
   const payout = round2(Math.max(0, prepaidTotal - f.netBillAmount));
+  // When the shop pays the customer, "receivedTotal" is really money PAID OUT.
+  // Whatever is left of the payout is still due to the customer (pay later).
+  const paidOut = customerGetsMoney ? receivedTotal : 0;
+  const payoutDue = customerGetsMoney ? round2(Math.max(0, payout - paidOut)) : 0;
 
   const modeCells = PAY_MODES.map((m) => {
     const amt = receivedByMode[m.id] ?? 0;
@@ -627,19 +631,33 @@ export function buildInvoiceHtml(
   const sumRow = (label: string, value: string, cls = '') =>
     `<tr class="${cls}"><td class="l">${label}</td><td class="v">${value}</td></tr>`;
 
-  const summaryRows = [
-    sumRow('NEW TOTAL', fixed2(f.grand)),
-    f.exchangeTotal > 0 ? sumRow('OLD GOLD TOTAL', `-${fixed2(f.exchangeTotal)}`) : '',
-    sumRow(customerGetsMoney ? 'NETT (C.R)' : 'NET BILL AMOUNT', fixed2(f.netBillAmount)),
-    !customerGetsMoney && advanceTotal > 0 ? sumRow('ADVANCE', `-${fixed2(advanceTotal)}`) : '',
-    !customerGetsMoney && chitTotal > 0 ? sumRow('CHIT FUND', `-${fixed2(chitTotal)}`) : '',
-    !customerGetsMoney && prepaidTotal > 0 ? sumRow('AMOUNT TO PAY', fixed2(amountToPay)) : '',
-    receivedTotal > 0 ? sumRow('RECEIVED AMOUNT', fixed2(receivedTotal)) : '',
-    !customerGetsMoney
-      ? sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : 'strong')
-      : '',
-    payout > 0 ? sumRow('PAY TO CUSTOMER', fixed2(payout), 'strong due') : '',
-  ].join('');
+  // When the shop pays the customer: show the figures BEFORE the discount,
+  // then the discount, then the amount actually paid.
+  const nettBeforeDiscount = round2(f.netBillAmount + f.discount);
+  const newTotalShown = customerGetsMoney ? round2(f.grand + f.discount) : f.grand;
+
+  const summaryRows = customerGetsMoney
+    ? [
+      // Shop pays the customer: same order as the thermal bill
+      sumRow('NEW TOTAL', fixed2(newTotalShown)),
+      f.exchangeTotal > 0 ? sumRow('OLD GOLD TOTAL', `-${fixed2(f.exchangeTotal)}`) : '',
+      sumRow('NETT (C.R)', fixed2(nettBeforeDiscount)),
+      f.discount > 0 ? sumRow('DISCOUNT', fixed2(f.discount)) : '',
+      f.discount < 0 ? sumRow('ADJUSTMENT', `-${fixed2(-f.discount)}`) : '',
+      sumRow('FINAL PAY', fixed2(payout), 'strong'),
+      paidOut > 0 ? sumRow('PAID TO CUSTOMER', fixed2(paidOut)) : '',
+      payoutDue > 0 ? sumRow('DUE (PAY LATER)', fixed2(payoutDue), 'strong due') : '',
+    ].join('')
+    : [
+      sumRow('NEW TOTAL', fixed2(f.grand)),
+      f.exchangeTotal > 0 ? sumRow('OLD GOLD TOTAL', `-${fixed2(f.exchangeTotal)}`) : '',
+      sumRow('NET BILL AMOUNT', fixed2(f.netBillAmount)),
+      advanceTotal > 0 ? sumRow('ADVANCE', `-${fixed2(advanceTotal)}`) : '',
+      chitTotal > 0 ? sumRow('CHIT FUND', `-${fixed2(chitTotal)}`) : '',
+      prepaidTotal > 0 ? sumRow('AMOUNT TO PAY', fixed2(amountToPay)) : '',
+      receivedTotal > 0 ? sumRow('RECEIVED AMOUNT', fixed2(receivedTotal)) : '',
+      sumRow('BALANCE DUE', fixed2(balanceDue), balanceDue > 0 ? 'strong due' : 'strong'),
+    ].join('');
 
   return `
   <html>
@@ -797,7 +815,7 @@ export function buildInvoiceHtml(
     <div class="payDash"></div>
     <div class="pay">
       <div class="modesBox">
-        <div class="payTitle">PAYMENT RECEIVED</div>
+      <div class="payTitle">${customerGetsMoney ? 'PAID TO CUSTOMER' : 'PAYMENT RECEIVED'}</div>
         <div class="modes">${modeCells}</div>
       </div>
       <table class="sum">${summaryRows}</table>

@@ -108,6 +108,7 @@ type SimpleMode = 'cash' | 'card' | 'upi';
 //  cash / card / upi : the whole amount is paid with that one mode
 //  multi             : several rows, each with its own mode + amount
 //  part              : pay some now (mode + amount), the rest stays DUE
+// The same choices are used when the SHOP pays the customer (payout).
 type PayChoice = SimpleMode | 'multi' | 'part';
 
 const SIMPLE_MODES: { id: SimpleMode; label: string }[] = [
@@ -343,10 +344,14 @@ function NewInvoiceScreenInner() {
   // ---------------------------------------------------------
   // Final amount (edited directly in the Receipt Preview)
   //
-  //  - The cashier types the FINAL AMOUNT the customer agrees to pay.
-  //    Discount = Nett RS − Final amount (calculated automatically).
+  //  - RECEIVE mode (customer owes money): the cashier types the FINAL AMOUNT
+  //    the customer agrees to pay. Discount = Nett RS − Final amount.
+  //  - PAYOUT mode (old gold worth more than the new items): the cashier types
+  //    the amount that will be PAID TO the customer (a positive number).
+  //    Adjustment = Nett + typed amount (negative nett, so a smaller payout
+  //    gives a negative adjustment).
   //  - Until the cashier types something, the final amount simply follows
-  //    the bill (no discount).
+  //    the bill (no discount / adjustment).
   // ---------------------------------------------------------
 
   const [finalAmountText, setFinalAmountText] = useState('');
@@ -363,6 +368,7 @@ function NewInvoiceScreenInner() {
 
   // Part Payment: mode + amount paid now. The DUE is worked out from the
   // final amount, and editing it changes the final amount (the cut becomes discount).
+  // When the shop pays the customer, "due" means "pay later".
   const [partMode, setPartMode] = useState<SimpleMode | ''>('');
   const [partPaidText, setPartPaidText] = useState('');
   const [dueText, setDueText] = useState('');
@@ -781,12 +787,14 @@ function NewInvoiceScreenInner() {
   // Totals
   //
   // 1. baseTotals   : the bill with NO discount  -> "Nett RS" (baseNet)
-  // 2. discountValue: baseNet − the FINAL AMOUNT the cashier typed
-  //                   (editing the DUE in Part Payment also changes the
-  //                   final amount, so it ends up here as discount too)
-  // 3. netFinalAmount: what the customer finally owes (after discount)
+  // 2. discountValue: RECEIVE mode -> baseNet − the FINAL AMOUNT typed
+  //                   PAYOUT mode  -> baseNet + the payout amount typed
+  //                   (editing the DUE / PAY LATER in Part Payment also
+  //                   changes the final amount)
+  // 3. netFinalAmount: what the customer finally owes (after discount).
+  //                    NEGATIVE = the shop pays the customer.
   // 4. amountDueNow : netFinalAmount − advance already paid
-  // 5. the payment choice decides how amountDueNow is received / left due
+  // 5. the payment choice decides how the amount is received / paid out
   // =========================================================
 
   // When "Apply GST" is unticked every item is stripped of tax, so all totals,
@@ -806,19 +814,36 @@ function NewInvoiceScreenInner() {
   // Final amount typed by the cashier (NaN when empty / not a number)
   const finalTyped = finalAmountText.trim() === '' ? NaN : parseFloat(finalAmountText);
   const finalIsSet = !Number.isNaN(finalTyped);
+
+  // payoutMode: old gold is worth more than the new items, so the shop pays the
+  // customer. In this mode the typed number is the amount PAID TO the customer.
+  const payoutMode = baseNet < -0.01;
+
   const finalTooHigh = baseNet > 0 && finalIsSet && finalTyped > baseNet + 0.01;
-  const finalNegative = baseNet > 0 && finalIsSet && finalTyped < 0;
+  // A payout can never be more than the old gold is worth
+  const payoutTooHigh = payoutMode && finalIsSet && finalTyped > exchangeTotal + 0.01;
+  const finalNegative = Math.abs(baseNet) > 0.01 && finalIsSet && finalTyped < 0;
 
-  // Discount is simply the difference. Only applies when the customer owes money.
+  // Receive mode : discount   = baseNet − final (never above the bill)
+  // Payout mode  : adjustment = baseNet + typed payout
+  //                (negative = the customer is paid less than the old gold is worth)
   const discountValue =
-    baseNet > 0 && finalIsSet
-      ? round2(Math.min(Math.max(baseNet - finalTyped, 0), baseNet))
-      : 0;
+    !finalIsSet || finalNegative
+      ? 0
+      : baseNet > 0.01
+        ? round2(Math.min(Math.max(baseNet - finalTyped, 0), baseNet))
+        : payoutMode
+          ? round2(baseNet + Math.min(finalTyped, exchangeTotal))
+          : 0;
 
-  const preTotals = invoiceTotals(billItems, discountValue, 0);
+  // In payout mode the adjustment can be negative, so it is applied here
+  // directly instead of going through invoiceTotals' discount.
+  const preGrandTotal = payoutMode
+    ? round2(baseTotals.grandTotal - discountValue)
+    : invoiceTotals(billItems, discountValue, 0).grandTotal;
 
   // What the customer finally owes (negative = shop pays the customer)
-  const netFinalAmount = round2(preTotals.grandTotal - exchangeTotal);
+  const netFinalAmount = round2(preGrandTotal - exchangeTotal);
   const customerGetsMoney = netFinalAmount < 0;
 
 
@@ -839,33 +864,39 @@ function NewInvoiceScreenInner() {
   // What the customer still has to pay now (never negative)
   const amountDueNow = round2(Math.max(0, balanceAfterPrepaid));
 
+  // The amount that has to be settled now: money to RECEIVE, or money to PAY OUT
+  const settleAmount = shopPays ? payoutAmount : amountDueNow;
+
   // ----- Multi Payment -----
   const multiReceived = round2(
     multiRows.reduce((sum, r) => sum + (r.mode ? multiAmount(r) : 0), 0)
   );
-  const multiRemaining = round2(amountDueNow - multiReceived);
+  const multiRemaining = round2(settleAmount - multiReceived);
 
   // ----- Part Payment -----
   const partPaid = round2(Math.max(0, parseFloat(partPaidText) || 0));
-  const partReceived = round2(Math.min(partPaid, amountDueNow));
-  // Automatic due = what is left after the part payment
-  const partDue = round2(Math.max(0, amountDueNow - partPaid));
+  const partReceived = round2(Math.min(partPaid, settleAmount));
+  // Automatic due (or "pay later") = what is left after the part payment
+  const partDue = round2(Math.max(0, settleAmount - partPaid));
   const dueFieldValue = dueTouched ? dueText : String(partDue);
 
-  // ----- What happens to amountDueNow -----
+  // ----- What happens to the settle amount -----
   const isSimpleChoice =
     paymentChoice === 'cash' || paymentChoice === 'card' || paymentChoice === 'upi';
 
-  const rowsReceived = isSimpleChoice
-    ? amountDueNow
+  const settledNow = isSimpleChoice
+    ? settleAmount
     : paymentChoice === 'multi'
       ? multiReceived
       : paymentChoice === 'part'
         ? partReceived
         : 0;
 
-  // Amount the customer will pay later (Part Payment only)
-  const creditAmount = paymentChoice === 'part' ? partDue : 0;
+  // Only money coming IN counts as received. Payouts never do.
+  const rowsReceived = shopPays ? 0 : settledNow;
+
+  // Amount the customer will pay later (receive mode, Part Payment only)
+  const creditAmount = paymentChoice === 'part' && !shopPays ? partDue : 0;
 
   // Advance already paid on the order + money received now
   const totalReceived = round2(prepaidApplied + rowsReceived);
@@ -878,7 +909,14 @@ function NewInvoiceScreenInner() {
       (paymentChoice === 'multi' && multiReceived > 0) ||
       (paymentChoice === 'part' && partReceived > 0));
 
-  const totals = invoiceTotals(billItems, discountValue, totalReceived);
+  // Payout mode applies its (possibly negative) adjustment by hand.
+  const totals = payoutMode
+    ? {
+      ...invoiceTotals(billItems, 0, totalReceived),
+      discount: discountValue,
+      grandTotal: round2(baseTotals.grandTotal - discountValue),
+    }
+    : invoiceTotals(billItems, discountValue, totalReceived);
 
   // Balance the customer still owes — never negative.
   const netBalanceDue = round2(Math.max(0, netFinalAmount - totalReceived));
@@ -897,21 +935,33 @@ function NewInvoiceScreenInner() {
     if (chitExtra > 0)
       extraRows.push({ id: 'chit', mode: 'chit_fund', amount: chitExtra, reference: 'Chit Fund' });
 
+    // Payout rows are tagged so reports / PDF don't count them as money received
+    const payRef = shopPays ? 'Payout' : undefined;
     let rows: PaymentSplitEntry[] = [];
 
-    if (isSimpleChoice && amountDueNow > 0) {
-      rows = [{ id: 'payment', mode: paymentChoice as PaymentMode, amount: amountDueNow }];
+    if (isSimpleChoice && settleAmount > 0) {
+      rows = [{ id: 'payment', mode: paymentChoice as PaymentMode, amount: settleAmount, reference: payRef }];
     } else if (paymentChoice === 'multi') {
       rows = multiRows
         .filter((r) => r.mode && multiAmount(r) > 0)
-        .map((r) => ({ id: r.id, mode: r.mode as PaymentMode, amount: round2(multiAmount(r)) }));
+        .map((r) => ({
+          id: r.id,
+          mode: r.mode as PaymentMode,
+          amount: round2(multiAmount(r)),
+          reference: payRef,
+        }));
     } else if (paymentChoice === 'part') {
       if (partMode && partReceived > 0) {
-        rows.push({ id: 'payment', mode: partMode as PaymentMode, amount: partReceived });
+        rows.push({ id: 'payment', mode: partMode as PaymentMode, amount: partReceived, reference: payRef });
       }
-      // The unpaid part is saved as a credit line (same as a credit sale before)
+      // The unpaid part is saved as a credit line (for a payout: "pay later")
       if (partDue > 0) {
-        rows.push({ id: 'due', mode: 'credit' as PaymentMode, amount: partDue });
+        rows.push({
+          id: 'due',
+          mode: 'credit' as PaymentMode,
+          amount: partDue,
+          reference: shopPays ? 'Payout Due' : undefined,
+        });
       }
     }
 
@@ -943,7 +993,8 @@ function NewInvoiceScreenInner() {
 
   // What the FINAL AMOUNT box shows: the typed text once the cashier touches it,
   // otherwise the bill amount (so it always starts filled in).
-  const finalFieldValue = finalTouched ? finalAmountText : String(baseNet);
+  // In payout mode this is the amount PAID to the customer (positive number).
+  const finalFieldShown = finalTouched ? finalAmountText : String(Math.abs(baseNet));
 
   // Typing a final amount: the due goes back to "automatic".
   const onFinalAmountChange = (text: string) => {
@@ -958,16 +1009,25 @@ function NewInvoiceScreenInner() {
     setDueTouched(false);
   };
 
-  // Editing the DUE changes the final amount:  final = advance + paid now + due.
-  // Cutting the due therefore lowers the final amount, and the cut shows up as
-  // discount (Nett RS − Final amount).
+  // Editing the DUE / PAY-LATER amount changes the final amount.
+  //  receive: final = prepaid + paid now + due
+  //  payout : amount paid to customer = paid now + due - prepaid
+  //           (netFinal = prepaid − paid − due)
+  // Cutting the due therefore changes the final amount, and the difference
+  // shows up as discount / adjustment.
   const onDueChange = (text: string) => {
     setDueTouched(true);
     setDueText(text);
     const dueNum = parseFloat(text);
-    if (!Number.isNaN(dueNum) && dueNum >= 0) {
+    if (Number.isNaN(dueNum) || dueNum < 0) return;
+
+    const targetNet = shopPays
+      ? prepaidTotal - partPaid - dueNum
+      : prepaidTotal + partPaid + dueNum;
+    const typed = payoutMode ? -targetNet : targetNet;
+    if (typed >= 0) {
       setFinalTouched(true);
-      setFinalAmountText(String(round2(prepaidTotal + partPaid + dueNum)));
+      setFinalAmountText(String(round2(typed)));
     }
   };
 
@@ -1034,7 +1094,7 @@ function NewInvoiceScreenInner() {
     partPaidText,
     paymentMode: isSimpleChoice ? paymentChoice : '',
     paymentSplits: isSimpleChoice
-      ? [{ id: 'payment', mode: paymentChoice, amountText: String(amountDueNow) }]
+      ? [{ id: 'payment', mode: paymentChoice, amountText: String(settleAmount) }]
       : paymentChoice === 'multi'
         ? multiRows
         : paymentChoice === 'part' && partMode
@@ -1129,12 +1189,17 @@ function NewInvoiceScreenInner() {
     const heldGstOn = (d as any).gstEnabled !== false;
     setGstEnabled(heldGstOn);
 
-    // The saved discount is turned back into a FINAL AMOUNT (Nett RS − discount).
+    // The saved discount / adjustment is turned back into the FINAL AMOUNT box value:
+    //   receive: Nett RS − discount
+    //   payout : adjustment − Nett   (adjustment = Nett + payout)
     const heldBillItems = heldGstOn ? heldItems : heldItems.map(withoutGst);
     const heldBaseNet = round2(invoiceTotals(heldBillItems, 0, 0).grandTotal - d.exchangeTotal);
     const heldDiscount = parseFloat(d.discountAmount) || 0;
-    if (heldDiscount > 0 && heldBaseNet > 0) {
+    if (heldDiscount !== 0 && heldBaseNet > 0.01) {
       setFinalAmountText(String(round2(heldBaseNet - heldDiscount)));
+      setFinalTouched(true);
+    } else if (heldDiscount !== 0 && heldBaseNet < -0.01) {
+      setFinalAmountText(String(round2(heldDiscount - heldBaseNet)));
       setFinalTouched(true);
     } else {
       setFinalAmountText('');
@@ -1463,14 +1528,18 @@ function NewInvoiceScreenInner() {
       row('OLD TOTAL', money(exchangeTotal), true);
     }
 
-    // Nett RS (before discount) -> Discount (auto) -> FINAL AMOUNT
+    // Nett RS (before discount) -> Discount / Adjustment -> FINAL AMOUNT
     full();
-    row(customerGetsMoney && discountValue === 0 ? 'Nett (C.R)' : 'Nett RS', money(baseNet), true);
-    if (discountValue > 0) {
-      row('Discount', `-${money(discountValue)}`, true);
+    row(customerGetsMoney ? 'Nett (C.R)' : 'Nett RS', money(baseNet), true);
+    if (discountValue !== 0) {
+      row(
+        payoutMode ? 'Discount' : 'Discount',
+        discountValue > 0 ? `-${money(discountValue)}` : `+${money(-discountValue)}`,
+        true
+      );
     }
     full();
-    row('FINAL AMOUNT', money(netFinalAmount), true);
+    row(customerGetsMoney ? 'FINAL PAY' : 'FINAL AMOUNT', money(Math.abs(netFinalAmount)), true);
 
     // Advance already paid on the customer order
     if (prepaidTotal > 0) {
@@ -1482,6 +1551,9 @@ function NewInvoiceScreenInner() {
       if (advanceExtra > 0) row('Advance', `-${money(advanceExtra)}`);
       if (chitExtra > 0) row('Chit Fund', `-${money(chitExtra)}`);
       row(shopPays ? 'PAY TO CUSTOMER' : 'BALANCE', money(shopPays ? payoutAmount : amountDueNow), true);
+    } else if (shopPays) {
+      full();
+      row('PAY TO CUSTOMER', money(payoutAmount), true);
     }
 
     return L;
@@ -1549,20 +1621,31 @@ function NewInvoiceScreenInner() {
       return;
     }
 
-    // Final amount checks (only when the customer owes money)
-    if (baseNet > 0 && finalTouched && finalAmountText.trim() !== '' && !finalIsSet) {
+    // Final amount checks (receive mode AND payout mode)
+    if (Math.abs(baseNet) > 0.01 && finalTouched && finalAmountText.trim() !== '' && !finalIsSet) {
       setErrorTitle('Invalid final amount');
       setErrorMessage('Enter a valid number in the FINAL AMOUNT box.');
       return;
     }
     if (finalNegative) {
       setErrorTitle('Invalid final amount');
-      setErrorMessage('Final amount cannot be less than zero.');
+      setErrorMessage(
+        payoutMode
+          ? 'Amount paid to the customer cannot be less than zero.'
+          : 'Final amount cannot be less than zero.'
+      );
       return;
     }
     if (finalTooHigh) {
       setErrorTitle('Final amount too high');
       setErrorMessage(`Final amount cannot be more than the bill amount (₹${baseNet.toLocaleString('en-IN')}).`);
+      return;
+    }
+    if (payoutTooHigh) {
+      setErrorTitle('Payout too high');
+      setErrorMessage(
+        `Amount paid to the customer cannot be more than the old gold value (₹${exchangeTotal.toLocaleString('en-IN')}).`
+      );
       return;
     }
     if ((advanceOn && advanceExtra <= 0) || (chitOn && chitExtra <= 0)) {
@@ -1571,11 +1654,15 @@ function NewInvoiceScreenInner() {
       return;
     }
 
-    // Payment checks (only when money is due now)
-    if (amountDueNow > 0) {
+    // Payment checks (money to receive OR money to pay out)
+    if (settleAmount > 0) {
+      const what = shopPays ? 'amount to pay the customer' : 'amount due';
+
       if (!paymentChoice) {
         setErrorTitle('Payment mode required');
-        setErrorMessage('Please select a payment mode.');
+        setErrorMessage(
+          shopPays ? 'Select how you are paying the customer.' : 'Please select a payment mode.'
+        );
         return;
       }
 
@@ -1589,14 +1676,15 @@ function NewInvoiceScreenInner() {
           setErrorTitle('Multi payment total does not match');
           setErrorMessage(
             multiRemaining > 0
-              ? `Payments are short by ₹${multiRemaining.toLocaleString('en-IN')} of the amount due.`
-              : `Payments exceed the amount due by ₹${Math.abs(multiRemaining).toLocaleString('en-IN')}.`
+              ? `Payments are short by ₹${multiRemaining.toLocaleString('en-IN')} of the ${what}.`
+              : `Payments exceed the ${what} by ₹${Math.abs(multiRemaining).toLocaleString('en-IN')}.`
           );
           return;
         }
       }
 
-      // AFTER — paid-now amount and mode are optional. Leave both empty = full balance stays due.
+      // Paid-now amount and mode are optional. Leave both empty = the full
+      // amount stays due (or "pay later" for a payout).
       if (paymentChoice === 'part') {
         // If the cashier DID type an amount, a mode is needed, otherwise that money
         // would silently vanish from the splits.
@@ -1605,9 +1693,9 @@ function NewInvoiceScreenInner() {
           setErrorMessage('Select the payment mode for the amount paid now, or clear the amount.');
           return;
         }
-        if (partPaid > amountDueNow + 0.01) {
+        if (partPaid > settleAmount + 0.01) {
           setErrorTitle('Amount too high');
-          setErrorMessage(`Amount paid cannot be more than the amount due (₹${amountDueNow.toLocaleString('en-IN')}).`);
+          setErrorMessage(`Amount paid cannot be more than the ${what} (₹${settleAmount.toLocaleString('en-IN')}).`);
           return;
         }
       }
@@ -1637,7 +1725,6 @@ function NewInvoiceScreenInner() {
         customerId: resolvedCustomerId,
         customerName: customerName.trim() || 'Walk-in Customer',
         customerMobile: customerPhone.trim() || null,
-        // withoutGst may drop `remark`, so re-attach it from the editable items
         // withoutGst may drop fields, so re-attach them from the editable items
         items: billItems.map((b) => {
           const src = items.find((i) => i.id === b.id);
@@ -1809,8 +1896,9 @@ function NewInvoiceScreenInner() {
     </Pressable>
   );
 
-  // The FINAL AMOUNT box is only typeable when the customer owes money.
-  const finalEditable = !readOnly && baseNet > 0;
+  // The FINAL AMOUNT box is typeable whenever there is an amount to settle,
+  // in either direction (customer pays, or the shop pays the customer).
+  const finalEditable = !readOnly && Math.abs(baseNet) > 0.01;
 
 
   // =========================================================
@@ -2174,20 +2262,26 @@ function NewInvoiceScreenInner() {
               bold
             />
 
-            {/* Discount is worked out automatically from the FINAL AMOUNT */}
-            {discountValue > 0 && (
-              <SlipRow label="Discount" value={`-${money(discountValue)}`} bold />
+            {/* Discount (receive) / Adjustment (payout) is worked out automatically
+                from the FINAL AMOUNT. A negative value is shown with a "+". */}
+            {discountValue !== 0 && (
+              <SlipRow
+                label={payoutMode ? 'Discount' : 'Discount'}
+                value={discountValue > 0 ? `-${money(discountValue)}` : `+${money(-discountValue)}`}
+                bold
+              />
             )}
 
             <View style={styles.divider} />
 
-            {/* FINAL AMOUNT — type the amount the customer agrees to pay.
-                The difference from Nett RS becomes the discount. */}
+            {/* FINAL AMOUNT — type the amount the customer agrees to pay
+                (or, when the shop pays, the amount paid to the customer).
+                The difference from Nett RS becomes the discount / adjustment. */}
             {finalEditable ? (
               <SlipInputRow
-                label="FINAL AMOUNT"
-                value={finalFieldValue}
-                placeholder={String(baseNet)}
+                label={payoutMode ? 'FINAL AMOUNT (PAY)' : 'FINAL AMOUNT'}
+                value={finalFieldShown}
+                placeholder={String(Math.abs(baseNet))}
                 onChangeText={onFinalAmountChange}
                 onFocus={scrollFocusedIntoView}
               />
@@ -2198,6 +2292,12 @@ function NewInvoiceScreenInner() {
             {finalTooHigh && (
               <Text style={styles.warningText}>
                 ⚠ Final amount is more than the bill amount (₹{baseNet.toLocaleString('en-IN')}).
+              </Text>
+            )}
+
+            {payoutTooHigh && (
+              <Text style={styles.warningText}>
+                ⚠ Amount paid is more than the old gold value (₹{exchangeTotal.toLocaleString('en-IN')}).
               </Text>
             )}
 
@@ -2289,9 +2389,11 @@ function NewInvoiceScreenInner() {
               </>
             )}
 
-            {/* Payment — radio buttons */}
+            {/* Payment — radio buttons (same choices for receiving and for paying out) */}
             <View style={styles.paymentSection}>
-              <Text style={styles.label}>Payment Mode</Text>
+              <Text style={styles.label}>
+                {shopPays ? 'Pay to Customer — Mode' : 'Payment Mode'}
+              </Text>
 
               <View style={styles.radioWrap}>
                 {PAY_CHOICES.map((m) => (
@@ -2305,7 +2407,7 @@ function NewInvoiceScreenInner() {
               </View>
 
               {/* ---------- Multi Payment: CASH | CARD | UPI in one line ---------- */}
-              {paymentChoice === 'multi' && !customerGetsMoney && (
+              {paymentChoice === 'multi' && (
                 <View style={styles.subSection}>
                   <View style={styles.multiCols}>
                     {multiRows.map((row) => (
@@ -2326,14 +2428,14 @@ function NewInvoiceScreenInner() {
                   </View>
 
                   <View style={{ marginTop: spacing.sm }}>
-                    <Row label="Received" value={multiReceived} />
+                    <Row label={shopPays ? 'Paid out' : 'Received'} value={multiReceived} />
                     <Row label="Remaining" value={multiRemaining} bold={Math.abs(multiRemaining) > 0.01} />
                   </View>
                 </View>
               )}
 
-              {/* ---------- Part Payment: mode, amount paid, due ---------- */}
-              {paymentChoice === 'part' && !customerGetsMoney && (
+              {/* ---------- Part Payment: mode, amount paid, due / pay later ---------- */}
+              {paymentChoice === 'part' && (
                 <View style={styles.subSection}>
                   <Text style={styles.subLabel}>Payment mode</Text>
                   <View style={styles.radioWrap}>
@@ -2352,7 +2454,9 @@ function NewInvoiceScreenInner() {
 
                   <View style={styles.partRow}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.subLabel}>Amount paid (₹)</Text>
+                      <Text style={styles.subLabel}>
+                        {shopPays ? 'Paid now (₹)' : 'Amount paid (₹)'}
+                      </Text>
                       <TextInput
                         style={styles.input}
                         keyboardType="decimal-pad"
@@ -2366,7 +2470,9 @@ function NewInvoiceScreenInner() {
                     </View>
 
                     <View style={{ flex: 1, marginLeft: spacing.sm }}>
-                      <Text style={styles.subLabel}>Due (₹)</Text>
+                      <Text style={styles.subLabel}>
+                        {shopPays ? 'Pay later (₹)' : 'Due (₹)'}
+                      </Text>
                       <TextInput
                         style={styles.input}
                         keyboardType="decimal-pad"
@@ -2380,9 +2486,10 @@ function NewInvoiceScreenInner() {
                     </View>
                   </View>
 
-                  {partPaid > amountDueNow + 0.01 && (
+                  {partPaid > settleAmount + 0.01 && (
                     <Text style={styles.warningText}>
-                      ⚠ Amount paid is more than the amount due (₹{amountDueNow.toLocaleString('en-IN')}).
+                      ⚠ Amount paid is more than the {shopPays ? 'amount to pay' : 'amount due'} (₹
+                      {settleAmount.toLocaleString('en-IN')}).
                     </Text>
                   )}
                 </View>

@@ -456,15 +456,15 @@ export async function printThermalReceiptDirect(
     if (rateParts.length) out += centerHead(rateParts.join(' '));
   } else {
     // Final bill: address -> phone -> GSTIN + PAN
-    const addr = [shop.address, shop.city, shop.state, shop.pincode].filter(Boolean).join(', ');
-    if (addr) out += centerHead(addr);
+    // const addr = [shop.address, shop.city, shop.state, shop.pincode].filter(Boolean).join(', ');
+    // if (addr) out += centerHead(addr);
 
     if (shop.phone) out += centerHead(`Ph: ${shop.phone}`);
 
     const reg = [gst && shop.gstin ? `GSTIN: ${shop.gstin}` : '', shop.pan ? `PAN: ${shop.pan}` : '']
       .filter(Boolean)
       .join(' | ');
-    if (reg) out += centerHead(reg);
+    // if (reg) out += centerHead(reg);
     out += timestampLine(printedAt);
   }
 
@@ -665,7 +665,7 @@ export async function printThermalReceiptDirect(
     out += amountDash(oldGrossText);
     out += LF;
   });
-  
+
   if (f.exchangeItems.length > 0) {
     out += tightDash();
     out += itemBoldRow('OLD TOTAL AMOUNT', fixed2(f.exchangeTotal));
@@ -676,14 +676,27 @@ export async function printThermalReceiptDirect(
   // Net amount + payments (values shifted 10 dots to the right)
   // -------------------------------------------------------
   // Discount (only when one is given) — printed before the final amount
-  if (f.discount > 0) {
+  const shopPaysCustomer = f.netBillAmount < -0.005;
+
+  if (shopPaysCustomer) {
+    // Nett (C.R) as it was BEFORE the discount, e.g. -20000.00
+    const nettBeforeDiscount = round2(f.netBillAmount + f.discount);
+
+    out += boldSummaryRow('Nett (C.R)', fixed2(nettBeforeDiscount));
+    if (f.discount > 0) {
+      out += boldSummaryRow('Discount', fixed2(f.discount));
+    } else if (f.discount < 0) {
+      out += boldSummaryRow('Adjustment', `-${fixed2(-f.discount)}`);
+    }
     out += dashed();
-    out += boldSummaryRow('Discount', `-${fixed2(f.discount)}`);
+    // Amount actually handed to the customer, e.g. 25000.00
+    out += nettRow('FINAL PAY', fixed2(-f.netBillAmount));
+  } else {
+    if (f.discount > 0) {
+      out += boldSummaryRow('Discount', `-${fixed2(f.discount)}`);
+    }
+    out += nettRow('Nett RS', fixed2(f.netBillAmount));
   }
-  out += nettRow(
-    f.netBillAmount < 0 ? 'Nett (C.R)' : 'Nett RS',
-    fixed2(f.netBillAmount)
-  );
   out += LF;
 
   const splitEntries = Object.entries(splitTotalsByMode(invoice));
@@ -761,6 +774,7 @@ export async function printThermalReceiptDirect(
   } else {
     out += footerLine('Thank you! Visit again');
     out += footerLine('Join Our Monthly Savings Scheme !!');
+    out += footerLine('GST Bill will be issued on Confirmation');
   }
 
   // Feed paper past the tear bar, then cut

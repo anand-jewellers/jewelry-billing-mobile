@@ -21,6 +21,7 @@ import type { PageKey } from '../../src/types/settings';
 import DailyRatePrompt from '../../src/components/DailyRatePrompt';
 import { LabelRasterHost } from '../../src/components/print/LabelRasterHost';
 
+
 const ACTIVE_COLOR = '#1E3A8A';
 const DESKTOP_BREAKPOINT = 768;
 const SIDEBAR_WIDTH = 240;
@@ -96,6 +97,7 @@ function TabLabel({ label, focused }: { label: string; focused: boolean }) {
 // on top and the full label underneath, on every screen size.
 function BottomTabBar({ state, navigation }: any) {
   const insets = useSafeAreaInsets();
+  const router = useRouter();            // 👈 add
   const { hasAccess } = useStaff();
   const bottomPadding = Math.max(insets.bottom, BAR_MIN_BOTTOM_PADDING);
 
@@ -134,7 +136,18 @@ function BottomTabBar({ state, navigation }: any) {
             target: route.key,
             canPreventDefault: true,
           });
-          if (!focused && !event.defaultPrevented) {
+          if (event.defaultPrevented) return;
+
+          if (item.name === 'index') {
+            if (!focused) navigation.navigate(route.name, route.params);
+            return;
+          }
+
+          if (focused) {
+            // tapping the tab you're already on: back to its list
+            router.dismissTo(item.route as any);
+          } else {
+            // switching from another tab: resume exactly where you left off
             navigation.navigate(route.name, route.params);
           }
         };
@@ -279,7 +292,13 @@ const DesktopSidebar = memo(function DesktopSidebar() {
               return (
                 <Pressable
                   key={item.name}
-                  onPress={() => router.navigate(item.route as any)}
+                  onPress={() => {
+                    if (isFocused) {
+                      if (pathname !== item.route) router.dismissTo(item.route as any);
+                    } else {
+                      router.navigate(item.route as any);
+                    }
+                  }}
                   style={({ hovered: h }: any) => [
                     styles.navItem,
                     isFocused && styles.navItemActive,
@@ -337,16 +356,16 @@ function DashboardRedirect() {
 // Forces the Customers stack back to [index], no matter what was opened
 // inside it (orders, add, customer details, or a stack that was created with
 // only "orders" in it). Works on any react-navigation version.
-function resetCustomersStack(navigation: any) {
-  const route = navigation.getState().routes.find((r: any) => r.name === 'customers');
+function resetTabStack(navigation: any, tabName: string) {
+  const route = navigation.getState().routes.find((r: any) => r.name === tabName);
   const stack = route?.state;
-  if (!stack?.key) return; // stack not created yet, nothing to reset
+  if (!stack?.key) return;
   const alreadyOnList = stack.routes.length === 1 && stack.routes[0].name === 'index';
   if (alreadyOnList) return;
   navigation.dispatch({
     type: 'RESET',
     payload: { index: 0, routes: [{ name: 'index' }] },
-    target: stack.key, // run the reset inside the Customers stack
+    target: stack.key,
   });
 }
 
@@ -383,26 +402,8 @@ export default function TabsLayout() {
           name={item.name}
           options={{
             title: item.title,
-            // null removes the tab button; undefined keeps the default
             href: accessKey[index] === '1' ? undefined : null,
           }}
-          listeners={
-            item.name === 'customers'
-              ? ({ navigation }: any) => ({
-                // leaving the Customers tab: reset it to the list
-                blur: () => resetCustomersStack(navigation),
-                // tapping Customers while already inside it (e.g. on Orders): reset too
-                // preventDefault stops the stack's own "pop to top" from running
-                // on top of our reset (that was causing the POP_TO_TOP error)
-                tabPress: (e: any) => {
-                  if (navigation.isFocused()) {
-                    e.preventDefault();
-                    resetCustomersStack(navigation);
-                  }
-                },
-              })
-              : undefined
-          }
         />
       )),
     [accessKey]

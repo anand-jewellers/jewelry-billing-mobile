@@ -1,6 +1,11 @@
-// products/_layout.tsx
+// app\(tabs)\products\_layout.tsx
+
 import { Stack } from 'expo-router';
 import { colors } from '../../../src/theme';
+
+export const unstable_settings = {
+  initialRouteName: 'index',
+};
 
 export default function ProductsLayout() {
   return (

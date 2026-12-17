@@ -1,7 +1,10 @@
 // app/(tabs)/customers/add.tsx
 
-import { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, StyleSheet, ScrollView, TouchableOpacity, Pressable, Alert } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  View, Text, TextInput, TextInputProps, StyleSheet, ScrollView,
+  TouchableOpacity, Pressable, Alert, Dimensions,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { Plus, Trash2 } from 'lucide-react-native';
 import { Input } from '../../../src/components/ui';
@@ -139,6 +142,28 @@ interface PreparedOrder {
   advance: number | null;
 }
 
+
+// Lets any field tell the screen "I was just focused, keep me above the keyboard".
+type ScrollToInput = (input: TextInput | null) => void;
+const FocusScrollContext = createContext<ScrollToInput>(() => { });
+
+// Drop-in replacement for TextInput that scrolls itself above the keyboard on focus.
+function FocusInput(props: TextInputProps) {
+  const ref = useRef<TextInput>(null);
+  const scrollToInput = useContext(FocusScrollContext);
+  return (
+    <TextInput
+      {...props}
+      ref={ref}
+      onFocus={(e) => {
+        props.onFocus?.(e);
+        scrollToInput(ref.current);
+      }}
+    />
+  );
+}
+
+
 // ---------- Small radio group (radio + text only, no background) ----------
 function RadioGroup({
   options,
@@ -187,6 +212,24 @@ export default function AddCustomerScreen() {
   const scrollRef = useRef<ScrollView>(null);
   const keyboardHeight = useKeyboardHeight();
   const { notify } = useNotifications();
+
+  const scrollYRef = useRef(0);
+  const kbRef = useRef(0);
+  kbRef.current = keyboardHeight;
+
+  const scrollToInput = useCallback((input: TextInput | null) => {
+    if (!input) return;
+    // Wait for the keyboard to finish opening so its height is known
+    setTimeout(() => {
+      input.measureInWindow((_x, y, _w, h) => {
+        const visibleBottom = Dimensions.get('window').height - kbRef.current - 16;
+        const overlap = y + h - visibleBottom;
+        if (overlap > 0) {
+          scrollRef.current?.scrollTo({ y: scrollYRef.current + overlap + 16, animated: true });
+        }
+      });
+    }, 300);
+  }, []);
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -494,7 +537,7 @@ export default function AddCustomerScreen() {
           }
 
           // Offer to send the design to the goldsmith
-          if (d.goldsmithName.trim() || d.goldsmithPhone.trim()) {
+          if (d.goldsmithPhone.trim()) {
             if (await askShareWithSmith(d.goldsmithName, order.order_number)) {
               try {
                 await shareOrderWithGoldsmithOnWhatsApp({
@@ -532,18 +575,20 @@ export default function AddCustomerScreen() {
         : 'Save Order';
 
   return (
-    <>
+    <FocusScrollContext.Provider value={scrollToInput}>
       <ScrollView
         ref={scrollRef}
         style={styles.screen}
         contentContainerStyle={{ padding: spacing.lg, paddingBottom: spacing.xl * 2 + keyboardHeight }}
         keyboardShouldPersistTaps="handled"
+        onScroll={(e) => { scrollYRef.current = e.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16}
       >
-        <Text style={styles.title}>New Customer</Text>
+        <Text style={styles.title}>New Order</Text>
 
         <Input label="Name" value={name} onChangeText={setName} placeholder="Customer name" />
         <Input label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="10-digit mobile number" />
-        <Input label="Email (optional)" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="customer@example.com" />
+        {/* <Input label="Email (optional)" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="customer@example.com" /> */}
         <Input label="Address (optional)" value={address} onChangeText={setAddress} placeholder="Address" />
 
         {/* One old gold exchange for the whole customer — same component the invoice screen uses */}
@@ -614,7 +659,7 @@ export default function AddCustomerScreen() {
         message={errorInfo?.message ?? null}
         onClose={() => setErrorVisible(false)}
       />
-    </>
+    </FocusScrollContext.Provider>
   );
 }
 
@@ -691,40 +736,47 @@ function OrderForm({
         emptyText={d.metalId ? 'No purities for this metal' : 'Select a metal first'}
       />
 
-      <Text style={styles.sectionTitle}>Weight Range (grams)</Text>
+      <Text style={styles.sectionTitle}>Weight</Text>
       <View style={styles.row}>
-        <TextInput
-          style={[styles.input, styles.rowInput]}
-          placeholder="Min weight *"
-          placeholderTextColor={colors.textMuted}
-          keyboardType="decimal-pad"
-          value={d.weightMin}
-          onChangeText={(t) => onPatch({ weightMin: t })}
-        />
-        <TextInput
-          style={[styles.input, styles.rowInput]}
-          placeholder="Max weight (optional)"
-          placeholderTextColor={colors.textMuted}
-          keyboardType="decimal-pad"
-          value={d.weightMax}
-          onChangeText={(t) => onPatch({ weightMax: t })}
-        />
+        <View style={styles.rowInput}>
+          <Text style={styles.label}>Min (g) *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="decimal-pad"
+            value={d.weightMin}
+            onChangeText={(t) => onPatch({ weightMin: t })}
+          />
+        </View>
+        <View style={styles.rowInput}>
+          <Text style={styles.label}>Max (g)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="decimal-pad"
+            value={d.weightMax}
+            onChangeText={(t) => onPatch({ weightMax: t })}
+          />
+        </View>
+        <View style={styles.rowInput}>
+          <Text style={styles.label}>Stone (ct)</Text>
+          <FocusInput
+            style={styles.input}
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="decimal-pad"
+            value={d.stoneWeight}
+            onChangeText={(t) => onPatch({ stoneWeight: t })}
+          />
+        </View>
       </View>
-
-      <Text style={styles.sectionTitle}>Stone Weight</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Stone weight (ct, optional)"
-        placeholderTextColor={colors.textMuted}
-        keyboardType="decimal-pad"
-        value={d.stoneWeight}
-        onChangeText={(t) => onPatch({ stoneWeight: t })}
-      />
 
       <Text style={styles.sectionTitle}>Charges</Text>
       <View style={styles.row}>
         <View style={styles.rowInput}>
-          <Text style={styles.label}>Value added %</Text>
+          <Text style={styles.label}>VA %</Text>
           <TextInput
             style={styles.input}
             placeholder="0"
@@ -735,7 +787,7 @@ function OrderForm({
           />
         </View>
         <View style={styles.rowInput}>
-          <Text style={styles.label}>Making charge ₹</Text>
+          <Text style={styles.label}>Making ₹</Text>
           <TextInput
             style={styles.input}
             placeholder="0"
@@ -745,18 +797,20 @@ function OrderForm({
             onChangeText={(t) => onPatch({ makingChargeFixed: t, makingEdited: true })}
           />
         </View>
+        <View style={styles.rowInput}>
+          <Text style={styles.label}>Stone ₹</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="decimal-pad"
+            value={d.stoneChargeFixed}
+            onChangeText={(t) => onPatch({ stoneChargeFixed: t })}
+          />
+        </View>
       </View>
-      <Text style={styles.label}>Stone charge ₹</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="0"
-        placeholderTextColor={colors.textMuted}
-        keyboardType="decimal-pad"
-        value={d.stoneChargeFixed}
-        onChangeText={(t) => onPatch({ stoneChargeFixed: t })}
-      />
 
-      <Text style={styles.sectionTitle}>Issued to Goldsmith</Text>
+      <Text style={styles.sectionTitle}>Issued to Goldsmith (optional)</Text>
       <TextInput
         style={styles.input}
         placeholder="Goldsmith name"
@@ -783,20 +837,11 @@ function OrderForm({
         onChangeText={(t) => onPatch({ advanceAmount: t })}
       />
       <Text style={styles.label}>Payment mode</Text>
-      <View style={styles.chipWrap}>
-        {PAYMENT_MODES.map((mode) => {
-          const active = d.paymentMode === mode;
-          return (
-            <TouchableOpacity
-              key={mode}
-              style={[styles.chip, active && styles.chipActive]}
-              onPress={() => onPatch({ paymentMode: active ? null : mode })}
-            >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>{mode}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <RadioGroup
+        options={PAYMENT_MODES.map((m) => ({ id: m, label: m }))}
+        value={d.paymentMode}
+        onChange={(id) => onPatch({ paymentMode: d.paymentMode === id ? null : (id as PaymentMode) })}
+      />
 
       <Text style={styles.sectionTitle}>Due Date (optional)</Text>
       <DateField
