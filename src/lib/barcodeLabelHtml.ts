@@ -11,6 +11,8 @@ const OFFSET_Y_MM = 0;
 // Keep the box a hair smaller than the page so rounding can never overflow to a new page.
 const SAFE_H_MM = LABEL_H_MM - 0.2;
 
+const DESKTOP_FONT_WEIGHT = 400;
+
 function esc(s: string) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -25,7 +27,7 @@ function labelSvgMarkup(l: LabelData): string {
     .join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${LABEL_W_MM}mm" height="${SAFE_H_MM}mm" viewBox="${-OFFSET_X_MM} ${-OFFSET_Y_MM} ${LABEL_W_MM} ${SAFE_H_MM}" preserveAspectRatio="xMinYMin meet">
     <path d="${barsPath}" fill="#000" shape-rendering="crispEdges"/>
-    <g font-family="Arial, Helvetica, sans-serif" font-weight="700" fill="#000">${textEls}</g>
+    <g font-family="Arial, Helvetica, sans-serif" font-weight="${DESKTOP_FONT_WEIGHT}" fill="#000" style="text-rendering: geometricPrecision;">${textEls}</g>
   </svg>`;
 }
 

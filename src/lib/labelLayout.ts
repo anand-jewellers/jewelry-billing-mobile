@@ -4,6 +4,7 @@
 // @ts-ignore — jsbarcode ships no TS types; headless mode only
 import JsBarcode from 'jsbarcode';
 import { parseCarat, diamondChargeAmount } from './invoiceCalc';
+
 export interface LabelData {
   barcode: string;
   productCode?: string | null;   // product_code, shown beside the category
@@ -28,6 +29,9 @@ export const PRINT_W_MM = 65;
 export const PRINT_SIDE: 'left' | 'right' = 'left';
 export const TAIL_X_MM = PRINT_SIDE === 'left' ? PRINT_W_MM : 0;
 export const TAIL_W_MM = LABEL_W_MM - PRINT_W_MM;
+// Font weight for ALL label text (preview + print).
+// 400 = regular, 700 = bold.
+export const LABEL_FONT_WEIGHT = 400;
 
 const DOT_MM = 0.125;          // one printer dot at 203 dpi
 const MIN_MODULE_DOTS = 2;     // 0.25mm
@@ -39,17 +43,17 @@ const QUIET_R = 1.5;           // quiet zone right of the bars
 const MAX_BARS_MM = 24;        // barcode width cap
 const BAR_TOP = 2.9;
 const BAR_H = 6.2;             // bars end at y = 8.2
-const DIGITS_Y = 11;         // barcode number baseline
+const DIGITS_Y = 11.5;         // barcode number baseline
 const DIGITS_SIZE = 2.3;
-const ID_Y = 12.8;             // "18K | 23JO9P" baseline
+const ID_Y = 13.5;             // "18K | 23JO9P" baseline
 const ID_MAX_SIZE = 2.0;
 
 // ---- Right block: item details ----
-const RIGHT_GAP_MM = 5.0;      // gap between left block and details
+const RIGHT_GAP_MM = 5.5;      // gap between left block and details
 const RIGHT_PAD_MM = 0.9;      // keep clear of the printable edge
-const MAX_ROW_H = 2.2;
+const MAX_ROW_H = 2.3;
 const LINE_RATIO = 1.25;
-const CHAR_W = 0.64;           // avg glyph width / font size (Arial bold), for fitting
+const CHAR_W = 0.55;           // avg glyph width / font size (Arial bold), for fitting
 
 export interface LabelText {
   x: number;
@@ -96,6 +100,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 interface Row {
   left: string;
   right?: string; // when present, row is drawn as "left | right" in aligned columns
+  rightScale?: number;  // font multiplier for the right text (default 1)
 }
 
 /**
@@ -186,6 +191,7 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
 
   // ---------- RIGHT BLOCK ----------
   const rows: Row[] = [];
+  const NWT_SCALE = 1.1;   // net weight font size relative to the other rows
   const code2 = String(l.productCode ?? '').trim().toUpperCase();
   const nameText = String(l.productName || l.category || '').trim().toUpperCase();
   const cat = nameText.slice(0, code2 ? 10 : 24);
@@ -193,7 +199,11 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
   else if (cat) rows.push({ left: cat });
   else if (code2) rows.push({ left: code2 });
 
-  rows.push({ left: `GWT:${w3(l.grossWeight)}`, right: `NWT:${w3(l.netWeight)}` });
+  rows.push({
+    left: `GWT:${w3(l.grossWeight)}`,
+    right: `NWT:${w3(l.netWeight)}`,
+    rightScale: NWT_SCALE,
+  });
 
   if (num(l.vaPercent) > 0 || num(l.makingCharge) > 0) {
     rows.push({ left: `VA:${trim(num(l.vaPercent))}%`, right: `MC:${trim(num(l.makingCharge))}` });
@@ -207,14 +217,15 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
   if ((dwt && dwt !== '0') || num(l.diamondCharge) > 0) {
     rows.push({ left: `DWT:${dwt || '-'}`, right: `DC:${trim(num(l.diamondCharge))}` });
   }
-  const textX = barsX + barsW + QUIET_R + RIGHT_GAP_MM - 0.3;
+  const textX = barsX + barsW + QUIET_R + RIGHT_GAP_MM - 2.5;
   const avail = x0 + PRINT_W_MM - textX - RIGHT_PAD_MM;
   const maxRowH = Math.min(MAX_ROW_H, (LABEL_H_MM - 1.2) / rows.length);
 
   const pairs = rows.filter((r) => r.right);
   const singles = rows.filter((r) => !r.right);
   const maxL = Math.max(0, ...pairs.map((r) => r.left.length));
-  const maxR = Math.max(0, ...pairs.map((r) => r.right!.length));
+  // right text counts as wider when it is scaled up
+  const maxR = Math.max(0, ...pairs.map((r) => r.right!.length * (r.rightScale ?? 1)));
   const maxSingle = Math.max(0, ...singles.map((r) => r.left.length));
   const pairChars = pairs.length ? maxL + maxR + 3 : 0;
   const widest = Math.max(pairChars, maxSingle, 1);
@@ -231,8 +242,9 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
     const y = top + i * rowH + rowH * 0.78;
     texts.push({ x: textX, y, size, text: row.left, anchor: 'start' });
     if (row.right) {
+      const rSize = r2(size * (row.rightScale ?? 1));
       texts.push({ x: pipeX, y, size, text: '|', anchor: 'middle' });
-      texts.push({ x: rightX, y, size, text: row.right, anchor: 'start' });
+      texts.push({ x: rightX, y, size: rSize, text: row.right, anchor: 'start' });
     }
   });
 
