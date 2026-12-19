@@ -8,7 +8,7 @@ import { useFocusEffect, Stack } from 'expo-router';
 import { Boxes, Gem, Layers } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors, spacing } from '../../../src/theme';
-import { getProducts, getMetals } from '../../../src/lib/products';
+import { getProducts, getMetals, isStarCategory } from '../../../src/lib/products';
 import { PageGuard } from '../../../src/components/PageGuard';
 
 
@@ -124,7 +124,14 @@ function ProductWeightScreenInner() {
     load();
   }
 
-  const inStock = useMemo(() => products.filter((p) => p.status !== SOLD_STATUS), [products]);
+  // Sold products and products in a "*" category are not counted in stock weight.
+  const inStock = useMemo(
+    () =>
+      products.filter(
+        (p) => p.status !== SOLD_STATUS && !isStarCategory(p.categories?.name)
+      ),
+    [products]
+  );
 
   // Name of the Diamond metal as it exists in the metals table (fallback: "Diamond").
   const diamondMetalName = useMemo(

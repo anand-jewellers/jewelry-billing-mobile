@@ -22,6 +22,7 @@ import {
   createCategory,
   createSubcategory,
   createStoneName,
+  listPieceRates,
 } from '../../../src/lib/api/settings';
 import { uploadProductImageBase64 } from '../../../src/lib/storage';
 import { useStaff } from '../../../src/context/StaffContext';
@@ -52,6 +53,10 @@ function isPurity916(name?: string | null, percentage?: number | null): boolean 
   if (name && /916|91\.6|22\s*k/i.test(name)) return true;
   const pct = Number(percentage);
   return Number.isFinite(pct) && Math.abs(pct - 91.6) < 0.15;
+}
+
+function isPiecePurityName(name?: string | null): boolean {
+  return !!name && /\bPR\b|piece\s*rate/i.test(name);
 }
 
 // Purity option = dropdown-style option + the percentage kept for the 91.6 check.
@@ -212,6 +217,47 @@ function AddProductScreenInner() {
   const selectedPurity = purities.find((p) => p.id === purityId);
   const is916 = isPurity916(selectedPurity?.label, selectedPurity?.percentage);
 
+  const [pieceAmount, setPieceAmount] = useState('');
+  const isPiece = isPiecePurityName(selectedPurity?.label);
+
+  // Piece-rate master (A = 1000, B = 2000 ...) for the selected PR purity.
+  const [pieceRates, setPieceRates] = useState<{ id: string; name: string; label: string; amount: number }[]>([]);
+  const [pieceRateId, setPieceRateId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPieceRateId(null);
+    setPieceAmount('');
+    setPieceRates([]);
+    if (!isPiece || !purityId) return;
+
+    let cancelled = false;
+    listPieceRates(purityId)
+      .then((rows) => {
+        if (cancelled) return;
+        setPieceRates(
+          rows.map((r) => ({
+            id: r.id,
+            name: r.name,
+            label: `${r.name} (₹${Number(r.amount).toLocaleString('en-IN')})`,
+            amount: Number(r.amount),
+          }))
+        );
+      })
+      .catch((e) => {
+        if (!cancelled) showError(e.message ?? 'Failed to load piece rates');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [purityId, isPiece]);
+
+  function selectPieceRate(id: string) {
+    setPieceRateId(id);
+    const found = pieceRates.find((r) => r.id === id);
+    if (found) setPieceAmount(String(found.amount)); // still editable below
+  }
+
+
   // ---------- Stone charge logic ----------
   // 0 or 1 stone  -> single "Stone Charge ₹" field, typed by the user.
   // 2+ stones     -> one amount field per stone name; Stone Charge = their sum.
@@ -323,6 +369,12 @@ function AddProductScreenInner() {
     if (!productName.trim()) return 'Product name is required';
     if (!metalId) return 'Select a metal';
     if (!purityId) return 'Select a purity';
+
+    if (isPiece) {
+      if (!(parseFloat(pieceAmount) > 0)) return 'Enter the total amount';
+      return null;
+    }
+
     if (!grossWeight || grossNum <= 0) return 'Enter gross weight';
     if (stoneNum + otherNum > grossNum) return 'Stone + other weight is more than gross weight';
     if (isDiamond) {
@@ -375,28 +427,33 @@ function AddProductScreenInner() {
     try {
       // Per-stone amounts: with 2+ stones each uses its own field; with a
       // single stone its amount is simply the Stone Charge.
-      const stonesPayload = stoneIds.map((id) => ({
-        stone_id: id,
-        amount: multiStone ? parseFloat(stoneAmounts[id]) || 0 : stoneChargeNum,
-      }));
+      const stonesPayload = isPiece
+        ? []
+        : stoneIds.map((id) => ({
+          stone_id: id,
+          amount: multiStone ? parseFloat(stoneAmounts[id]) || 0 : stoneChargeNum,
+        }));
 
       const product = await createProduct({
         product_name: productName.trim(),
         category_id: categoryId,
         subcategory_id: subcategoryId,
-        brand: brand || undefined,
+        brand: isPiece ? undefined : brand || undefined,
         metal_id: metalId!,
         purity_id: purityId!,
-        gross_weight: grossNum,
-        stone_weight: stoneNum,
-        other_weight: otherNum,
-        net_weight: netWeight,
+        gross_weight: isPiece ? 0 : grossNum,
+        stone_weight: isPiece ? 0 : stoneNum,
+        other_weight: isPiece ? 0 : otherNum,
+        net_weight: isPiece ? 0 : netWeight,
         hsn_code: hsnCode || undefined,
-        huid: hasHuid === 'yes' ? huid.trim() || undefined : undefined,
-        design_number: designNumber || undefined,
-        size: size || undefined,
+        huid: !isPiece && hasHuid === 'yes' ? huid.trim() || undefined : undefined,
+        design_number: isPiece ? undefined : designNumber || undefined,
+        size: isPiece ? undefined : size || undefined,
+        piece_rate_name: isPiece
+          ? pieceRates.find((r) => r.id === pieceRateId)?.name
+          : undefined,
         stones: stonesPayload,
-        diamonds: isDiamond
+        diamonds: !isPiece && isDiamond
           ? diamonds
             .filter((d) => d.size.trim())
             .map((d) => ({ size: d.size.trim(), amount: parseFloat(d.amount) || 0 }))
@@ -415,11 +472,13 @@ function AddProductScreenInner() {
       // Zero-value charges are skipped inside saveProductCharges.
       await saveProductCharges(
         product.id,
-        [
-          { charge_name: 'Value Added Charge', calculation_type: 'percentage', value: parseFloat(vacPercent) || 0 },
-          { charge_name: 'Stone Charge', calculation_type: 'fixed', value: stoneChargeNum },
-          { charge_name: 'Making Charge', calculation_type: 'fixed', value: parseFloat(makingChargeFixed) || 0 },
-        ],
+        isPiece
+          ? [{ charge_name: 'Piece Rate Amount', calculation_type: 'fixed', value: parseFloat(pieceAmount) || 0 }]
+          : [
+            { charge_name: 'Value Added Charge', calculation_type: 'percentage', value: parseFloat(vacPercent) || 0 },
+            { charge_name: 'Stone Charge', calculation_type: 'fixed', value: stoneChargeNum },
+            { charge_name: 'Making Charge', calculation_type: 'fixed', value: parseFloat(makingChargeFixed) || 0 },
+          ],
         currentStaff.id
       );
 
@@ -650,276 +709,305 @@ function AddProductScreenInner() {
             {/* 3. Metal & purity (radio buttons, Gold + 91.6 selected by default) */}
             {metalPurityCard}
 
-            {/* 4. Weight */}
-            <Card title="Weight" hint="in grams">
-              <View style={styles.row}>
-                <Field label="Gross *" style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="0.000"
-                    placeholderTextColor={colors.textMuted}
-                    keyboardType="decimal-pad"
-                    value={grossWeight}
-                    onChangeText={setGrossWeight}
+            {isPiece ? (
+              <Card title="Piece Rate" hint="pick a rate, amount is editable">
+                <Field label="Rate *">
+                  <RadioGroup
+                    options={pieceRates}
+                    value={pieceRateId}
+                    onChange={selectPieceRate}
+                    emptyText="No piece rates for this purity. Add them in Settings > Piece Rates."
                   />
                 </Field>
-                <Field label="Stone" style={styles.col}>
+                <Field label="Total amount ₹ *">
                   <TextInput
                     style={styles.input}
-                    placeholder="0.000"
+                    placeholder="0"
                     placeholderTextColor={colors.textMuted}
                     keyboardType="decimal-pad"
-                    value={stoneWeight}
-                    onChangeText={setStoneWeight}
+                    value={pieceAmount}
+                    onChangeText={setPieceAmount}
                   />
                 </Field>
-                <Field label="Other" style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="0.000"
-                    placeholderTextColor={colors.textMuted}
-                    keyboardType="decimal-pad"
-                    value={otherWeight}
-                    onChangeText={setOtherWeight}
-                  />
-                </Field>
-              </View>
-              <View style={styles.netBanner}>
-                <Text style={styles.netLabel}>Net weight</Text>
-                <Text style={styles.netValue}>{netWeight.toFixed(3)} g</Text>
-              </View>
-            </Card>
-
-            {/* 5. Diamonds (Diamond metal only) */}
-            {isDiamond && (
-              <Card title="Diamonds" hint="Add each size with its amount">
-                {diamonds.map((row) => (
-                  <View key={row.key} style={styles.diamondRow}>
-                    <Field label="Size" style={styles.col}>
+                <Text style={styles.helperText}>Fixed price. No weight, VA or making charge.</Text>
+              </Card>
+            ) : (
+              <>
+                {/* 4. Weight */}
+                <Card title="Weight" hint="in grams">
+                  <View style={styles.row}>
+                    <Field label="Gross *" style={styles.col}>
                       <TextInput
                         style={styles.input}
-                        placeholder="e.g. 0.25 ct"
+                        placeholder="0.000"
                         placeholderTextColor={colors.textMuted}
-                        value={row.size}
-                        onChangeText={(v) => updateDiamondRow(row.key, { size: v })}
+                        keyboardType="decimal-pad"
+                        value={grossWeight}
+                        onChangeText={setGrossWeight}
                       />
                     </Field>
-                    <Field label="Rate ₹" style={styles.col}>
+                    <Field label="Stone" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="0.000"
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="decimal-pad"
+                        value={stoneWeight}
+                        onChangeText={setStoneWeight}
+                      />
+                    </Field>
+                    <Field label="Other" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="0.000"
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="decimal-pad"
+                        value={otherWeight}
+                        onChangeText={setOtherWeight}
+                      />
+                    </Field>
+                  </View>
+                  <View style={styles.netBanner}>
+                    <Text style={styles.netLabel}>Net weight</Text>
+                    <Text style={styles.netValue}>{netWeight.toFixed(3)} g</Text>
+                  </View>
+                </Card>
+
+                {/* 5. Diamonds (Diamond metal only) */}
+                {isDiamond && (
+                  <Card title="Diamonds" hint="Add each size with its amount">
+                    {diamonds.map((row) => (
+                      <View key={row.key} style={styles.diamondRow}>
+                        <Field label="Size" style={styles.col}>
+                          <TextInput
+                            style={styles.input}
+                            placeholder="e.g. 0.25 ct"
+                            placeholderTextColor={colors.textMuted}
+                            value={row.size}
+                            onChangeText={(v) => updateDiamondRow(row.key, { size: v })}
+                          />
+                        </Field>
+                        <Field label="Rate ₹" style={styles.col}>
+                          <TextInput
+                            style={styles.input}
+                            placeholder="0"
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType="decimal-pad"
+                            value={row.amount}
+                            onChangeText={(v) => updateDiamondRow(row.key, { amount: v })}
+                          />
+                        </Field>
+                        {diamonds.length > 1 && (
+                          <TouchableOpacity
+                            onPress={() => removeDiamondRow(row.key)}
+                            hitSlop={8}
+                            style={styles.removeBtn}
+                          >
+                            <X size={18} color="#DC2626" />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    ))}
+                    <TouchableOpacity style={styles.addRowBtn} onPress={addDiamondRow}>
+                      <Plus size={16} color={colors.primary} />
+                      <Text style={styles.addRowBtnText}>Add another size</Text>
+                    </TouchableOpacity>
+                  </Card>
+                )}
+
+                {/* 6. Stones */}
+                <Card
+                  title="Stones"
+                  hint={multiStone ? 'Enter an amount for each stone' : undefined}
+                >
+                  <MultiSelectField
+                    options={stoneOptions}
+                    values={stoneIds}
+                    onChange={setStoneIds}
+                    placeholder="Select stones"
+                    onAddNew={handleAddStoneName}
+                  />
+                  {stoneOptions.length === 0 && (
+                    <Text style={styles.helperText}>
+                      No stone names yet — tap the field and use "+ Add New" to create one.
+                    </Text>
+                  )}
+
+                  {/* Name-based amounts: only when 2 or more stones are selected */}
+                  {multiStone && (
+                    <View style={styles.stoneAmounts}>
+                      {stoneIds.map((id) => {
+                        const label = stoneOptions.find((s) => s.id === id)?.label ?? 'Stone';
+                        return (
+                          <Field key={id} label={`${label} amount ₹`}>
+                            <TextInput
+                              style={styles.input}
+                              placeholder="0"
+                              placeholderTextColor={colors.textMuted}
+                              keyboardType="decimal-pad"
+                              value={stoneAmounts[id] ?? ''}
+                              onChangeText={(v) => setStoneAmounts((prev) => ({ ...prev, [id]: v }))}
+                            />
+                          </Field>
+                        );
+                      })}
+                    </View>
+                  )}
+                </Card>
+
+                {/* 7. Charges */}
+                <Card title="Charges" hint="">
+                  <View style={styles.row}>
+                    <Field label="Value added %" style={styles.col}>
                       <TextInput
                         style={styles.input}
                         placeholder="0"
                         placeholderTextColor={colors.textMuted}
                         keyboardType="decimal-pad"
-                        value={row.amount}
-                        onChangeText={(v) => updateDiamondRow(row.key, { amount: v })}
+                        value={vacPercent}
+                        onChangeText={(v) => {
+                          vaEditedRef.current = true;
+                          setVacPercent(v);
+                        }}
                       />
                     </Field>
-                    {diamonds.length > 1 && (
-                      <TouchableOpacity
-                        onPress={() => removeDiamondRow(row.key)}
-                        hitSlop={8}
-                        style={styles.removeBtn}
-                      >
-                        <X size={18} color="#DC2626" />
-                      </TouchableOpacity>
-                    )}
+                    <Field label="Making charge ₹" style={styles.col}>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="0"
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="decimal-pad"
+                        value={makingChargeFixed}
+                        onChangeText={(v) => {
+                          makingEditedRef.current = true;
+                          setMakingChargeFixed(v);
+                        }}
+                      />
+                    </Field>
                   </View>
-                ))}
-                <TouchableOpacity style={styles.addRowBtn} onPress={addDiamondRow}>
-                  <Plus size={16} color={colors.primary} />
-                  <Text style={styles.addRowBtnText}>Add another size</Text>
-                </TouchableOpacity>
-              </Card>
-            )}
 
-            {/* 6. Stones */}
-            <Card
-              title="Stones"
-              hint={multiStone ? 'Enter an amount for each stone' : undefined}
-            >
-              <MultiSelectField
-                options={stoneOptions}
-                values={stoneIds}
-                onChange={setStoneIds}
-                placeholder="Select stones"
-                onAddNew={handleAddStoneName}
-              />
-              {stoneOptions.length === 0 && (
-                <Text style={styles.helperText}>
-                  No stone names yet — tap the field and use "+ Add New" to create one.
-                </Text>
-              )}
+                  {multiStone ? (
+                    <Field label="Stone charge ₹ (total of stones above)">
+                      <View style={[styles.input, styles.inputLocked]}>
+                        <Text style={styles.lockedText}>{stoneAmountTotal.toFixed(2)}</Text>
+                      </View>
+                    </Field>
+                  ) : (
+                    <Field label="Stone charge ₹">
+                      <TextInput
+                        style={styles.input}
+                        placeholder="0"
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="decimal-pad"
+                        value={stoneChargeFixed}
+                        onChangeText={setStoneChargeFixed}
+                      />
+                    </Field>
+                  )}
+                </Card>
 
-              {/* Name-based amounts: only when 2 or more stones are selected */}
-              {multiStone && (
-                <View style={styles.stoneAmounts}>
-                  {stoneIds.map((id) => {
-                    const label = stoneOptions.find((s) => s.id === id)?.label ?? 'Stone';
-                    return (
-                      <Field key={id} label={`${label} amount ₹`}>
+                {/* HUID (Yes / No) */}
+                <Card title="HUID">
+                  <Field label="HUID">
+                    <RadioGroup
+                      options={[
+                        { id: 'yes', label: 'Yes' },
+                        { id: 'no', label: 'No' },
+                      ]}
+                      value={hasHuid}
+                      onChange={(id) => setHasHuid(id as 'yes' | 'no')}
+                    />
+                  </Field>
+                  {hasHuid === 'yes' && (
+                    <Field label="HUID number">
+                      <TextInput
+                        style={styles.input}
+                        placeholder="HUID"
+                        placeholderTextColor={colors.textMuted}
+                        autoCapitalize="characters"
+                        selectTextOnFocus
+                        value={huid}
+                        onChangeText={setHuid}
+                      />
+                    </Field>
+                  )}
+                </Card>
+
+                {/* 8. More details (collapsed by default) */}
+                <View style={styles.card}>
+                  <Pressable style={styles.moreHeader} onPress={() => setShowMore((v) => !v)}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.cardTitle}>More details</Text>
+                      <Text style={styles.cardHint}>Size, design number, brand, HSN</Text>
+                    </View>
+                    {showMore ? (
+                      <ChevronUp size={20} color={colors.textMuted} />
+                    ) : (
+                      <ChevronDown size={20} color={colors.textMuted} />
+                    )}
+                  </Pressable>
+
+                  {showMore && (
+                    <View style={{ marginTop: spacing.md }}>
+                      <Field label="Size">
                         <TextInput
                           style={styles.input}
-                          placeholder="0"
+                          placeholder="e.g. Ring size 16, Bangle 2.4"
                           placeholderTextColor={colors.textMuted}
-                          keyboardType="decimal-pad"
-                          value={stoneAmounts[id] ?? ''}
-                          onChangeText={(v) => setStoneAmounts((prev) => ({ ...prev, [id]: v }))}
+                          value={size}
+                          onChangeText={setSize}
                         />
                       </Field>
-                    );
-                  })}
+                      <View style={styles.row}>
+                        <Field label="Design no." style={styles.col}>
+                          <TextInput
+                            style={styles.input}
+                            placeholder="Design number"
+                            placeholderTextColor={colors.textMuted}
+                            value={designNumber}
+                            onChangeText={setDesignNumber}
+                          />
+                        </Field>
+                        <Field label="Brand" style={styles.col}>
+                          <TextInput
+                            style={styles.input}
+                            placeholder="Brand"
+                            placeholderTextColor={colors.textMuted}
+                            value={brand}
+                            onChangeText={setBrand}
+                          />
+                        </Field>
+                      </View>
+                      <Field label="HSN code">
+                        <TextInput
+                          style={styles.input}
+                          placeholder="HSN code"
+                          placeholderTextColor={colors.textMuted}
+                          keyboardType="number-pad"
+                          value={hsnCode}
+                          onChangeText={setHsnCode}
+                        />
+                      </Field>
+                    </View>
+                  )}
                 </View>
-              )}
-            </Card>
-
-            {/* 7. Charges */}
-            <Card title="Charges" hint="">
-              <View style={styles.row}>
-                <Field label="Value added %" style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    keyboardType="decimal-pad"
-                    value={vacPercent}
-                    onChangeText={(v) => {
-                      vaEditedRef.current = true;
-                      setVacPercent(v);
-                    }}
-                  />
-                </Field>
-                <Field label="Making charge ₹" style={styles.col}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    keyboardType="decimal-pad"
-                    value={makingChargeFixed}
-                    onChangeText={(v) => {
-                      makingEditedRef.current = true;
-                      setMakingChargeFixed(v);
-                    }}
-                  />
-                </Field>
-              </View>
-
-              {multiStone ? (
-                <Field label="Stone charge ₹ (total of stones above)">
-                  <View style={[styles.input, styles.inputLocked]}>
-                    <Text style={styles.lockedText}>{stoneAmountTotal.toFixed(2)}</Text>
-                  </View>
-                </Field>
-              ) : (
-                <Field label="Stone charge ₹">
-                  <TextInput
-                    style={styles.input}
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    keyboardType="decimal-pad"
-                    value={stoneChargeFixed}
-                    onChangeText={setStoneChargeFixed}
-                  />
-                </Field>
-              )}
-            </Card>
-
-            {/* HUID (Yes / No) */}
-            <Card title="HUID">
-              <Field label="HUID">
-                <RadioGroup
-                  options={[
-                    { id: 'yes', label: 'Yes' },
-                    { id: 'no', label: 'No' },
-                  ]}
-                  value={hasHuid}
-                  onChange={(id) => setHasHuid(id as 'yes' | 'no')}
-                />
-              </Field>
-              {hasHuid === 'yes' && (
-                <Field label="HUID number">
-                  <TextInput
-                    style={styles.input}
-                    placeholder="HUID"
-                    placeholderTextColor={colors.textMuted}
-                    autoCapitalize="characters"
-                    selectTextOnFocus
-                    value={huid}
-                    onChangeText={setHuid}
-                  />
-                </Field>
-              )}
-            </Card>
-
-            {/* 8. More details (collapsed by default) */}
-            <View style={styles.card}>
-              <Pressable style={styles.moreHeader} onPress={() => setShowMore((v) => !v)}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardTitle}>More details</Text>
-                  <Text style={styles.cardHint}>Size, design number, brand, HSN</Text>
-                </View>
-                {showMore ? (
-                  <ChevronUp size={20} color={colors.textMuted} />
-                ) : (
-                  <ChevronDown size={20} color={colors.textMuted} />
-                )}
-              </Pressable>
-
-              {showMore && (
-                <View style={{ marginTop: spacing.md }}>
-                  <Field label="Size">
-                    <TextInput
-                      style={styles.input}
-                      placeholder="e.g. Ring size 16, Bangle 2.4"
-                      placeholderTextColor={colors.textMuted}
-                      value={size}
-                      onChangeText={setSize}
-                    />
-                  </Field>
-                  <View style={styles.row}>
-                    <Field label="Design no." style={styles.col}>
-                      <TextInput
-                        style={styles.input}
-                        placeholder="Design number"
-                        placeholderTextColor={colors.textMuted}
-                        value={designNumber}
-                        onChangeText={setDesignNumber}
-                      />
-                    </Field>
-                    <Field label="Brand" style={styles.col}>
-                      <TextInput
-                        style={styles.input}
-                        placeholder="Brand"
-                        placeholderTextColor={colors.textMuted}
-                        value={brand}
-                        onChangeText={setBrand}
-                      />
-                    </Field>
-                  </View>
-                  <Field label="HSN code">
-                    <TextInput
-                      style={styles.input}
-                      placeholder="HSN code"
-                      placeholderTextColor={colors.textMuted}
-                      keyboardType="number-pad"
-                      value={hsnCode}
-                      onChangeText={setHsnCode}
-                    />
-                  </Field>
-                </View>
-              )}
-            </View>
+              </>
+            )}
           </>
         )}
       </ScrollView>
-
       {/* Sticky save bar (moves up with the keyboard) */}
       <View style={styles.footer}>
         <View>
           <Text style={styles.footerLabel}>
-            {multiMode ? `${multiRows.length} products` : 'Net weight'}
+            {multiMode ? `${multiRows.length} products` : isPiece ? 'Total amount' : 'Net weight'}
           </Text>
           <Text style={styles.footerValue}>
-            {(multiMode ? multiNet : netWeight).toFixed(3)} g
+            {multiMode
+              ? `${multiNet.toFixed(3)} g`
+              : isPiece
+                ? `₹${(parseFloat(pieceAmount) || 0).toLocaleString('en-IN')}`
+                : `${netWeight.toFixed(3)} g`}
           </Text>
         </View>
         <TouchableOpacity

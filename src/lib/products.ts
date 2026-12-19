@@ -4,6 +4,14 @@ import type { CalculationType } from './pricing';
 
 export type { CalculationType };
 
+
+// A category whose name contains "*" (e.g. "Chain *", "* Ring *", "* Bangle")
+// is kept OUT of stock-weight totals. The product itself still shows in the
+// list, can be sold, etc. Only its weight is ignored.
+export const isStarCategory = (name?: string | null) =>
+  !!name && name.includes('*');
+
+
 // ---------- Lookup data ----------
 
 export async function getMetals() {
@@ -133,6 +141,7 @@ export interface ProductFormPayload {
   metal_id: string;
   purity_id: string;
   gross_weight: number;
+  piece_rate_name?: string;
   stone_weight: number;
   other_weight: number;
   net_weight: number;
@@ -144,10 +153,11 @@ export interface ProductFormPayload {
   stones?: StoneEntry[];         // stones WITH amounts (use this on add)
   diamonds?: DiamondEntry[];
   tax_setting_id?: string;       // no longer sent from the add page
+
 }
 
 export async function createProduct(payload: ProductFormPayload, staffId: string) {
-  const { size, stone_ids, stones, diamonds, tax_setting_id, ...rpcPayload } = payload;
+  const { size, stone_ids, stones, diamonds, tax_setting_id, piece_rate_name, ...rpcPayload } = payload;
   const { data, error } = await supabase.rpc('create_product_rpc', {
     p_staff_id: staffId,
     p_product: rpcPayload,
@@ -159,6 +169,7 @@ export async function createProduct(payload: ProductFormPayload, staffId: string
   const patch: Record<string, any> = {};
   if (size) patch.size = size;
   if (tax_setting_id) patch.tax_setting_id = tax_setting_id;
+  if (piece_rate_name) patch.piece_rate_name = piece_rate_name;
 
   let updated = product;
   if (Object.keys(patch).length) {
@@ -404,7 +415,7 @@ export async function getProductById(id: string) {
 }
 
 export interface ProductChargeInput {
-  charge_name: 'Value Added Charge' | 'Stone Charge' | 'Making Charge';
+  charge_name: 'Value Added Charge' | 'Stone Charge' | 'Making Charge' | 'Piece Rate Amount';
   calculation_type: CalculationType;
   value: number;
 }

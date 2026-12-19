@@ -19,6 +19,8 @@ export interface LabelData {
   stoneCharge?: number;            // SC amount
   diamondWeight?: number | string; // DWT (diamond size/weight text)
   diamondCharge?: number;          // diamond charges
+  isPiece?: boolean;
+  pieceRateName?: string | null;
 }
 
 export const LABEL_W_MM = 100;
@@ -49,11 +51,11 @@ const ID_Y = 13.5;             // "18K | 23JO9P" baseline
 const ID_MAX_SIZE = 2.0;
 
 // ---- Right block: item details ----
-const RIGHT_GAP_MM = 5.5;      // gap between left block and details
+const RIGHT_GAP_MM = 6.6;      // gap between left block and details
 const RIGHT_PAD_MM = 0.9;      // keep clear of the printable edge
 const MAX_ROW_H = 2.3;
 const LINE_RATIO = 1.25;
-const CHAR_W = 0.55;           // avg glyph width / font size (Arial bold), for fitting
+const CHAR_W = 0.65;           // avg glyph width / font size (Arial bold), for fitting
 
 export interface LabelText {
   x: number;
@@ -99,8 +101,10 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 
 interface Row {
   left: string;
-  right?: string; // when present, row is drawn as "left | right" in aligned columns
-  rightScale?: number;  // font multiplier for the right text (default 1)
+  right?: string;
+  rightScale?: number;
+  leftScale?: number;
+  center?: boolean;   // draw in the middle of the right block
 }
 
 /**
@@ -137,6 +141,8 @@ export function productToLabelData(p: any): LabelData | null {
     stoneCharge: chargeVal('Stone Charge'),
     diamondWeight: totalDiamondWt > 0 ? totalDiamondWt.toFixed(3) : '',
     diamondCharge: totalDiamondAmt,
+    isPiece: /\bPR\b|piece\s*rate/i.test(String(p.purities?.name ?? '')),
+    pieceRateName: p.piece_rate_name ?? null,
   };
 }
 
@@ -199,23 +205,29 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
   else if (cat) rows.push({ left: cat });
   else if (code2) rows.push({ left: code2 });
 
-  rows.push({
-    left: `GWT:${w3(l.grossWeight)}`,
-    right: `NWT:${w3(l.netWeight)}`,
-    rightScale: NWT_SCALE,
-  });
+  if (l.isPiece) {
+    // Piece rate: no weights or charges, only the rate name (A, B, C ...)
+    const pr = String(l.pieceRateName ?? '').trim().toUpperCase();
+    if (pr) rows.push({ left: pr, center: true });
+  } else {
+    rows.push({
+      left: `GWT:${w3(l.grossWeight)}`,
+      right: `NWT:${w3(l.netWeight)}`,
+      rightScale: NWT_SCALE,
+    });
 
-  if (num(l.vaPercent) > 0 || num(l.makingCharge) > 0) {
-    rows.push({ left: `VA:${trim(num(l.vaPercent))}%`, right: `MC:${trim(num(l.makingCharge))}` });
-  }
+    if (num(l.vaPercent) > 0 || num(l.makingCharge) > 0) {
+      rows.push({ left: `VA:${trim(num(l.vaPercent))}%`, right: `MC:${trim(num(l.makingCharge))}` });
+    }
 
-  if (num(l.stoneCharge) > 0) {
-    rows.push({ left: `SC:${trim(num(l.stoneCharge))}` });
-  }
+    if (num(l.stoneCharge) > 0) {
+      rows.push({ left: `SC:${trim(num(l.stoneCharge))}` });
+    }
 
-  const dwt = String(l.diamondWeight ?? '').trim();
-  if ((dwt && dwt !== '0') || num(l.diamondCharge) > 0) {
-    rows.push({ left: `DWT:${dwt || '-'}`, right: `DC:${trim(num(l.diamondCharge))}` });
+    const dwt = String(l.diamondWeight ?? '').trim();
+    if ((dwt && dwt !== '0') || num(l.diamondCharge) > 0) {
+      rows.push({ left: `DWT:${dwt || '-'}`, right: `DC:${trim(num(l.diamondCharge))}` });
+    }
   }
   const textX = barsX + barsW + QUIET_R + RIGHT_GAP_MM - 2.5;
   const avail = x0 + PRINT_W_MM - textX - RIGHT_PAD_MM;
@@ -226,7 +238,7 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
   const maxL = Math.max(0, ...pairs.map((r) => r.left.length));
   // right text counts as wider when it is scaled up
   const maxR = Math.max(0, ...pairs.map((r) => r.right!.length * (r.rightScale ?? 1)));
-  const maxSingle = Math.max(0, ...singles.map((r) => r.left.length));
+  const maxSingle = Math.max(0, ...singles.map((r) => r.left.length * (r.leftScale ?? 1)));
   const pairChars = pairs.length ? maxL + maxR + 3 : 0;
   const widest = Math.max(pairChars, maxSingle, 1);
 
@@ -237,16 +249,39 @@ export function buildLabelLayout(l: LabelData): LabelLayout {
   const rightX = textX + (maxL + 2) * cw;
 
   const RIGHT_TOP_MARGIN_MM = 4;
-  const top = RIGHT_TOP_MARGIN_MM;
-  rows.forEach((row, i) => {
-    const y = top + i * rowH + rowH * 0.78;
-    texts.push({ x: textX, y, size, text: row.left, anchor: 'start' });
+  let yCursor = RIGHT_TOP_MARGIN_MM;
+  const centerRows = rows.filter((r) => r.center);
+  const normalRows = rows.filter((r) => !r.center);
+
+  normalRows.forEach((row) => {
+    const sc = row.leftScale ?? 1;
+    const h = rowH * sc;
+    const y = yCursor + h * 0.78;
+    texts.push({ x: textX, y, size: r2(size * sc), text: row.left, anchor: 'start' });
     if (row.right) {
       const rSize = r2(size * (row.rightScale ?? 1));
       texts.push({ x: pipeX, y, size, text: '|', anchor: 'middle' });
       texts.push({ x: rightX, y, size: rSize, text: row.right, anchor: 'start' });
     }
+    yCursor += h;
   });
+
+  // Piece-rate name: big, centred horizontally and vertically in the right block
+  if (centerRows.length) {
+    const blockLeft = textX;
+    const blockRight = x0 + PRINT_W_MM - RIGHT_PAD_MM;
+    const cxRight = (blockLeft + blockRight) / 2.5;
+    const PR_SIZE = 7;                 // mm font size; change to make it bigger / smaller
+    const cyMid = LABEL_H_MM / 2;      // vertical middle of the label
+    // baseline sits ~0.35 of the font size below the visual middle
+    texts.push({
+      x: cxRight,
+      y: cyMid + PR_SIZE * 0.70,
+      size: PR_SIZE,
+      text: centerRows[0].left,
+      anchor: 'middle',
+    });
+  }
 
   return {
     barsPath,

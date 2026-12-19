@@ -181,6 +181,7 @@ export const PAGE_REGISTRY = [
   { key: 'settings.categories', label: 'Categories', group: 'Settings' },
   { key: 'settings.subcategories', label: 'Sub Categories', group: 'Settings' },
   { key: 'settings.stone_names', label: 'Stone Names', group: 'Settings' },
+  { key: 'settings.piece_rates', label: 'Piece Rates', group: 'Settings' },
   { key: 'settings.gold_rates', label: 'Gold Rates', group: 'Settings' },
   { key: 'settings.making_charges', label: 'Making Charges', group: 'Settings' },
   { key: 'settings.value_added_charges', label: 'Value Added Charges', group: 'Settings' },
@@ -192,3 +193,12 @@ export const PAGE_REGISTRY = [
 ] as const;
 
 export type PageKey = (typeof PAGE_REGISTRY)[number]['key'];
+
+
+export interface PieceRate {
+  id: string;
+  purity_id: string;
+  name: string;
+  amount: number;
+  is_active: boolean;
+}

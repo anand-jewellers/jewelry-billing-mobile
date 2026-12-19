@@ -14,6 +14,7 @@ import type {
   InvoiceSettings,
   StoneName,
   CalculationType,
+  PieceRate
 } from '../../types/settings';
 
 // ---------- Soft delete + reuse helpers ----------
@@ -583,4 +584,55 @@ export async function deleteMetalRate(metalId: string, purityId: string) {
     .eq('metal_id', metalId)
     .eq('purity_id', purityId);
   if (error) throw error;
+}
+
+// ---------- Piece Rates (A = 1000, B = 2000 ... per piece-rate purity) ----------
+export async function listPieceRates(purityId?: string, includeInactive = false): Promise<PieceRate[]> {
+  let query = supabase.from('piece_rates').select('*').order('name');
+  if (purityId) query = query.eq('purity_id', purityId);
+  if (!includeInactive) query = query.eq('is_active', true);
+  const { data, error } = await query;
+  if (error) throw error;
+  return data as PieceRate[];
+}
+
+export async function createPieceRate(input: {
+  purity_id: string;
+  name: string;
+  amount: number;
+}): Promise<PieceRate> {
+  const existing = await findExisting('piece_rates', 'name', input.name, { purity_id: input.purity_id });
+  return (await reuseOrInsert(
+    'piece_rates',
+    existing,
+    input,
+    { name: input.name, amount: input.amount },
+    'Piece rate',
+    input.name
+  )) as PieceRate;
+}
+
+export async function updatePieceRate(id: string, patch: Partial<PieceRate>) {
+  if (patch.name !== undefined || patch.purity_id !== undefined) {
+    const { data: current, error: curErr } = await supabase
+      .from('piece_rates')
+      .select('name, purity_id')
+      .eq('id', id)
+      .single();
+    if (curErr) throw curErr;
+    await freeNameForRename(
+      'piece_rates',
+      id,
+      'name',
+      patch.name ?? current.name,
+      'Piece rate',
+      { purity_id: patch.purity_id ?? current.purity_id }
+    );
+  }
+  const { error } = await supabase.from('piece_rates').update(patch).eq('id', id);
+  if (error) throw error;
+}
+
+export async function deletePieceRate(id: string) {
+  await softDelete('piece_rates', id);
 }

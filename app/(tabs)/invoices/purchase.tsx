@@ -523,19 +523,20 @@ export default function CashPurchaseScreen() {
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        <Field label="Name" required onLayout={regField('name')}>
+        {/* Name & Phone: one label, inputs stacked */}
+        <View style={styles.field} onLayout={regField('customer')}>
+          <Text style={styles.label}>
+            Name & Phone <Text style={{ color: '#C5221F' }}>*</Text>
+          </Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.stackedInput]}
             value={name}
             onChangeText={setName}
             placeholder="Customer name"
             placeholderTextColor="#94A3B8"
             autoCapitalize="words"
-            onFocus={() => scrollToField('name')}
+            onFocus={() => scrollToField('customer')}
           />
-        </Field>
-
-        <Field label="Phone" onLayout={regField('phone')}>
           <TextInput
             style={styles.input}
             value={phone}
@@ -544,19 +545,15 @@ export default function CashPurchaseScreen() {
             placeholderTextColor="#94A3B8"
             keyboardType="phone-pad"
             maxLength={13}
-            onFocus={() => scrollToField('phone')}
+            onFocus={() => scrollToField('customer')}
           />
-        </Field>
+        </View>
 
-        {/* Items */}
+        {/* Items ("Add Item" button is next to Save at the bottom) */}
         <View style={styles.itemsHeader}>
           <Text style={styles.label}>
             Items <Text style={{ color: '#C5221F' }}>*</Text>
           </Text>
-          <Pressable style={styles.addItemBtn} onPress={openAddItem}>
-            <Plus size={14} color={colors.primary} />
-            <Text style={styles.addItemText}>Add item</Text>
-          </Pressable>
         </View>
 
         {items.length === 0 ? (
@@ -637,17 +634,38 @@ export default function CashPurchaseScreen() {
           />
         </Field>
 
-        <Pressable
-          style={[styles.primaryBtn, saving && { opacity: 0.7 }]}
-          onPress={handleSave}
-          disabled={saving}
-        >
-          {saving ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <Text style={styles.primaryBtnText}>Save & create receipt</Text>
-          )}
-        </Pressable>
+        {/* Add Item + Save, same line, same style */}
+        <View style={styles.footerRow}>
+          <Pressable
+            style={[styles.footerBtn, saving && { opacity: 0.7 }]}
+            onPress={openAddItem}
+            disabled={saving}
+          >
+            <Plus size={18} color="#FFFFFF" />
+            <Text style={styles.primaryBtnText} numberOfLines={1}>
+              Add Item
+            </Text>
+          </Pressable>
+
+          <Pressable
+            style={[styles.footerBtn, saving && { opacity: 0.7 }]}
+            onPress={handleSave}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text
+                style={styles.primaryBtnText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
+                Save & create receipt
+              </Text>
+            )}
+          </Pressable>
+        </View>
       </ScrollView>
 
       <PurchaseItemModal
@@ -720,6 +738,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#0F172A',
   },
+  stackedInput: { marginBottom: 10 },
   inputMulti: {
     height: undefined,
     minHeight: 76,
@@ -730,18 +749,6 @@ const styles = StyleSheet.create({
 
   // items
   itemsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-  addItemBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    backgroundColor: '#FFFFFF',
-  },
-  addItemText: { fontSize: 13, fontWeight: '700', color: colors.primary },
   emptyItems: {
     borderWidth: 1,
     borderStyle: 'dashed',
@@ -805,6 +812,20 @@ const styles = StyleSheet.create({
   chipOn: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
   chipText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
   chipTextOn: { color: '#FFFFFF' },
+
+  // Bottom buttons: same line, equal width, same size and style
+  footerRow: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  footerBtn: {
+    flex: 1,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: '#1E3A8A',
+    flexDirection: 'row',
+    gap: 6,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 
   primaryBtn: {
     marginTop: 6,

@@ -33,6 +33,7 @@ import {
   Printer,
   type LucideIcon,
   Megaphone,
+  Coins,
 } from 'lucide-react-native';
 import { useStaff } from '../../../src/context/StaffContext';
 import { colors, spacing } from '../../../src/theme';
@@ -129,6 +130,19 @@ const SETTINGS_ITEMS: SettingItem[] = [
       bg: '#F3E8FF',
       iconColor: '#9333EA',
       watermarkColor: 'rgba(147, 51, 234, 0.08)',
+    },
+  },
+    {
+    label: 'Piece Rates',
+    sublabel: 'Fixed amounts (A, B, C) for piece-rate products.',
+    route: '/settings/piece-rates',
+    icon: Coins,
+    watermarkIcon: Coins,
+    pageKey: 'settings.piece_rates',
+    theme: {
+      bg: '#FEF3C7',
+      iconColor: '#D97706',
+      watermarkColor: 'rgba(217, 119, 6, 0.08)',
     },
   },
   {

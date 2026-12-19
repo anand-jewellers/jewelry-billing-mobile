@@ -52,7 +52,12 @@ import { completeCustomerOrderWithInvoice, getCustomerOrderById } from '../../..
 import { buildOrderBill } from '../../../src/lib/orderEstimate';
 
 import { buildInvoiceItemFromProduct, invoiceTotals, recalcItem, withoutGst } from '../../../src/lib/invoiceCalc';
-import { companyToShopDetails, printHtml } from '../../../src/lib/invoicePdf';
+import {
+  buildInvoiceHtml,
+  companyToShopDetails,
+  loadPurityNameMap,
+  printHtml,
+} from '../../../src/lib/invoicePdf';
 import { buildEstimateSlip, type SlipLine } from '../../../src/lib/estimateSlip';
 
 import { BarcodeScannerModal } from '../../../src/components/invoice/BarcodeScannerModal';
@@ -640,14 +645,79 @@ function NewInvoiceScreenInner() {
       }
 
 
-      const [rate, makingRule, taxSetting] = await Promise.all([
-        getCurrentRate(product.metal_id, product.purity_id),
-        getMakingChargeRule(product.metal_id, product.purity_id, product.category_id),
-        getDefaultTaxSetting(),
-      ]);
+      const productPurity = purities.find((p) => p.id === product.purity_id);
 
-      const item = buildInvoiceItemFromProduct(product, rate, makingRule, taxSetting);
-      setItems((prev) => [...prev, { ...item, remark: '' }]);
+      if (isPiecePurity(productPurity)) {
+        // Piece rate: the amount is the saved "Piece Rate Amount" charge.
+        const pieceCharge = (product.product_value_added_charges ?? []).find(
+          (c) => c.charge_name === 'Piece Rate Amount'
+        );
+        const typed = Math.max(Number(pieceCharge?.value ?? pieceCharge?.amount) || 0, 0);
+
+        if (typed <= 0) {
+          setScannerOpen(false);
+          showError('Amount missing', 'This piece-rate product has no amount saved. Edit the product and add it.');
+          return;
+        }
+
+        const taxSetting = await getDefaultTaxSetting();
+        const pct = Number(taxSetting?.tax_percentage) || 0;
+        const base = pct > 0 ? round2(typed / (1 + pct / 100)) : typed;
+
+        const calc = recalcItem({
+          netWeight: 1,
+          rate: base,
+          quantity: 1,
+          makingType: 'fixed',
+          makingValue: 0,
+          vaCharges: [],
+          itemDiscount: 0,
+          taxSetting,
+        });
+
+        // Reuse the builder only for ids / names, then override everything weight based.
+        const baseItem = buildInvoiceItemFromProduct(product, 0, null, taxSetting);
+
+        const pieceItem: InvoiceItem = {
+          ...baseItem,
+          quantity: 1,
+          gross_weight: 0,
+          stone_weight: 0,
+          other_weight: 0,
+          net_weight: 0,
+          metal_rate: 0,
+          metal_value: base,
+          making_charge_type: 'fixed',
+          making_charge_value: 0,
+          making_charge_amount: 0,
+          value_added_charges: [],
+          item_discount: 0,
+          huid: null,
+          stone_id: null,
+          stone_name: null,
+          gst_enabled: true,
+          tax_setting_id: taxSetting?.id ?? null,
+          taxable_amount: round2(typed - calc.tax_amount),
+          tax_percentage: calc.tax_percentage,
+          cgst_percentage: calc.cgst_percentage,
+          sgst_percentage: calc.sgst_percentage,
+          igst_percentage: calc.igst_percentage,
+          tax_amount: calc.tax_amount,
+          total_amount: typed, // exactly the saved amount
+        };
+
+        setItems((prev) => [...prev, { ...pieceItem, remark: '' }]);
+      } else {
+        // Normal weight based product
+        const [rate, makingRule, taxSetting] = await Promise.all([
+          getCurrentRate(product.metal_id, product.purity_id),
+          getMakingChargeRule(product.metal_id, product.purity_id, product.category_id),
+          getDefaultTaxSetting(),
+        ]);
+        const item = buildInvoiceItemFromProduct(product, rate, makingRule, taxSetting);
+        setItems((prev) => [...prev, { ...item, remark: '' }]);
+      }
+
       setFinalAmountText('');
       setFinalTouched(false);
       setDueText('');
@@ -1595,6 +1665,89 @@ function NewInvoiceScreenInner() {
   };
 
 
+
+  // Print settings are loaded once in the background while the cashier builds
+  // the bill, so nothing has to be fetched at the moment of Generate.
+  const printCfgRef = useRef<Promise<{
+    shop: ReturnType<typeof companyToShopDetails>;
+    display: Record<string, any>;
+    purityNames: Record<string, string>;
+  }> | null>(null);
+
+  const loadPrintCfg = () => {
+    if (!printCfgRef.current) {
+      printCfgRef.current = Promise.all([
+        getCompanySettings(),
+        getInvoiceSettings().catch(() => null),
+        loadPurityNameMap().catch(() => ({} as Record<string, string>)),
+      ]).then(([company, s, purityNames]) => ({
+        shop: companyToShopDetails(company),
+        purityNames,
+        display: s
+          ? {
+            show_logo: s.show_logo,
+            show_header: s.show_header ?? true,
+            show_footer: s.show_footer ?? true,
+            show_huid: s.show_huid,
+            show_weight: s.show_weight,
+            show_making_charges: s.show_making_charges,
+            show_value_added_charges: s.show_value_added_charges,
+            invoice_footer: s.invoice_footer,
+            terms_and_conditions: s.terms_and_conditions,
+            print_size: s.print_size ?? 'A4',
+            a5_orientation: s.a5_orientation ?? 'landscape',
+            show_qr: s.show_qr ?? true,
+            qrs: [
+              { url: s.qr_image_url ?? null, name: s.qr_name ?? '' },
+              { url: s.qr_image_url_2 ?? null, name: s.qr_name_2 ?? '' },
+              { url: s.qr_image_url_3 ?? null, name: s.qr_name_3 ?? '' },
+            ],
+          }
+          : {},
+      }));
+      // If loading fails, allow a retry next time
+      printCfgRef.current.catch(() => { printCfgRef.current = null; });
+    }
+    return printCfgRef.current;
+  };
+
+  useEffect(() => {
+    loadPrintCfg().catch(() => { });
+  }, []);
+
+  // Thermal (direct, no dialog) and the final bill (print dialog) start at the
+  // same time. Errors are only logged.
+  const autoPrintBoth = async (invoiceId: string) => {
+    let inv: InvoiceDetail;
+    let cfg: Awaited<ReturnType<typeof loadPrintCfg>>;
+    try {
+      [inv, cfg] = await Promise.all([getInvoiceById(invoiceId), loadPrintCfg()]);
+    } catch (e) {
+      console.warn('[autoPrint] could not prepare printing:', e);
+      return;
+    }
+
+    const thermal = (async () => {
+      const printer = await getConnectedPrinter();
+      try {
+        await printThermalReceiptDirect(printer, inv, cfg.shop, cfg.display);
+      } finally {
+        await disconnectActive();
+      }
+    })();
+
+    const finalBill = (async () => {
+      const html = buildInvoiceHtml(inv, cfg.shop, { ...cfg.display, purity_names: cfg.purityNames });
+      await printHtml(html);
+    })();
+
+    const [t, f] = await Promise.allSettled([thermal, finalBill]);
+    if (t.status === 'rejected') console.warn('[autoPrint] thermal failed:', t.reason);
+    if (f.status === 'rejected') console.warn('[autoPrint] final bill failed:', f.reason);
+  };
+
+
+
   // =========================================================
   // Save final invoice  (the "Generate" / "Save Changes" button)
   //
@@ -1764,6 +1917,9 @@ function NewInvoiceScreenInner() {
         router.replace(`/invoices/${invoice.id}`);
         return;
       }
+
+      // NEW invoice only: print thermal + final bill automatically.
+      await autoPrintBoth(invoice.id);
 
       // Keep the estimate for its 4 hours, tagged as billed (read-only).
       try {

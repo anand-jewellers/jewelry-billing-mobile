@@ -9,6 +9,8 @@
 //
 // Remarks are kept per repair item and are NEVER printed / shared on the receipt.
 // "Amount collected" on delivery is editable (defaults to the balance due).
+// The advance has its own payment mode (radio buttons, same as the New Order screen).
+// The delivery date is optional (same DateField as the New Order screen) and is shown on screen only.
 
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -28,12 +30,14 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Print from 'expo-print';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Printer, Share2, Plus, Trash2, Check, X, BellRing } from 'lucide-react-native';
+import { Printer, Share2, Plus, Trash2, Check, X, BellRing, CalendarClock } from 'lucide-react-native';
 import { PageGuard } from '../../../src/components/PageGuard';
 import { ErrorModal } from '../../../src/components/ui';
+import { DateField } from '../../../src/components/ui/DateFilter';
 import { colors, spacing } from '../../../src/theme';
 import { useStaff } from '../../../src/context/StaffContext';
 import { getCompanySettings } from '../../../src/lib/api/settings';
+import { formatDisplayDate } from '../../../src/lib/dateUtils';
 import {
   createRepairOrder,
   getNextRepairReceiptNo,
@@ -114,7 +118,8 @@ export default function RepairServiceScreen() {
   const [itemRemark, setItemRemark] = useState(''); // remark for the first item
   const [charge, setCharge] = useState('');
   const [advance, setAdvance] = useState('');
-  const [remarks, setRemarks] = useState(''); // general remarks
+  const [advanceMode, setAdvanceMode] = useState<string | null>(null); // payment mode of the advance
+  const [dueDate, setDueDate] = useState<string | null>(null); // optional delivery date ('YYYY-MM-DD')
 
   // extra "repair + weight + remark" rows added with the + button
   const [extras, setExtras] = useState<ExtraRow[]>([]);
@@ -254,6 +259,9 @@ export default function RepairServiceScreen() {
     if (advanceNum > chargeNum) {
       return showError('Check advance', 'Advance cannot be more than the repair charge.');
     }
+    if (advanceNum > 0 && !advanceMode) {
+      return showError('Payment mode needed', 'Select a payment mode for the advance.');
+    }
 
     // merge the extra rows: weights are added up, every repair item is listed with its own weight
     const extraWeights = extras.map((e) => toNum(e.weight));
@@ -270,7 +278,7 @@ export default function RepairServiceScreen() {
         .join(' | ');
     }
 
-    // per-item remarks + general remarks -> one "remarks" text (screen only, never printed)
+    // per-item remarks -> one "remarks" text (screen only, never printed)
     const remarkLines: string[] = [];
     if (itemRemark.trim()) remarkLines.push(`${item.trim()}: ${itemRemark.trim()}`);
     extras.forEach((e, i) => {
@@ -278,7 +286,6 @@ export default function RepairServiceScreen() {
         remarkLines.push(`${e.item.trim() || `Item ${i + 2}`}: ${e.remark.trim()}`);
       }
     });
-    if (remarks.trim()) remarkLines.push(remarks.trim());
     const remarksText = remarkLines.join('\n');
 
     setSaving(true);
@@ -295,6 +302,8 @@ export default function RepairServiceScreen() {
             weight: totalWeight > 0 ? totalWeight : null,
             charge: chargeNum,
             advance: advanceNum,
+            advanceMode: advanceNum > 0 ? advanceMode : null,
+            dueDate,
             remarks: remarksText,
           });
         } catch (e: any) {
@@ -490,7 +499,8 @@ export default function RepairServiceScreen() {
     setItemRemark('');
     setCharge('');
     setAdvance('');
-    setRemarks('');
+    setAdvanceMode(null);
+    setDueDate(null);
     setExtras([]);
     setOrder(null);
   };
@@ -524,6 +534,14 @@ export default function RepairServiceScreen() {
               </Text>
             </View>
           )}
+
+          {/* Delivery date (screen only, not printed / shared) */}
+          {order.due_date && !delivered ? (
+            <View style={styles.dueBanner}>
+              <CalendarClock size={16} color="#1E3A8A" />
+              <Text style={styles.dueBannerText}>Delivery date · {formatDisplayDate(order.due_date)}</Text>
+            </View>
+          ) : null}
 
           {delivered && (
             <View style={styles.deliveredBanner}>
@@ -791,19 +809,20 @@ export default function RepairServiceScreen() {
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        <Field label="Name" required onLayout={regField('name')}>
+        {/* Name & Phone: one label, inputs stacked */}
+        <View style={styles.field} onLayout={regField('customer')}>
+          <Text style={styles.label}>
+            Name & Phone <Text style={{ color: '#C5221F' }}>*</Text>
+          </Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.stackedInput]}
             value={name}
             onChangeText={setName}
             placeholder="Customer name"
             placeholderTextColor="#94A3B8"
             autoCapitalize="words"
-            onFocus={() => scrollToField('name')}
+            onFocus={() => scrollToField('customer')}
           />
-        </Field>
-
-        <Field label="Phone" onLayout={regField('phone')}>
           <TextInput
             style={styles.input}
             value={phone}
@@ -812,12 +831,12 @@ export default function RepairServiceScreen() {
             placeholderTextColor="#94A3B8"
             keyboardType="phone-pad"
             maxLength={13}
-            onFocus={() => scrollToField('phone')}
+            onFocus={() => scrollToField('customer')}
           />
-        </Field>
+        </View>
 
         {/* For Repair + Weight side by side, with a remark underneath.
-            "Add another" adds one more row of the same. */}
+            "Add Another" (next to Save) adds one more row of the same. */}
         <View style={styles.field} onLayout={regField('item')}>
           <Text style={styles.label}>
             For Repair & Weight <Text style={{ color: '#C5221F' }}>*</Text>
@@ -846,7 +865,7 @@ export default function RepairServiceScreen() {
             style={[styles.input, styles.remarkGrow, styles.itemRemarkInput]}
             value={itemRemark}
             onChangeText={setItemRemark}
-            placeholder="Remark for this item"
+            placeholder="Remark"
             placeholderTextColor="#94A3B8"
             multiline
             onFocus={() => scrollToField('item')}
@@ -893,11 +912,6 @@ export default function RepairServiceScreen() {
           </View>
         ))}
 
-        <Pressable style={styles.addMoreBtn} onPress={addExtra}>
-          <Plus size={16} color={colors.primary} />
-          <Text style={styles.addMoreText}>Add another repair & weight</Text>
-        </Pressable>
-
         <View style={styles.twoCol} onLayout={regField('amounts')}>
           <View style={{ flex: 1 }}>
             <Field label="Repair charge (₹)" required>
@@ -927,34 +941,65 @@ export default function RepairServiceScreen() {
           </View>
         </View>
 
+        {/* Advance payment mode (same radio style as New Order) */}
+        <View style={styles.field}>
+          <Text style={styles.label}>Payment mode</Text>
+          <RadioGroup
+            options={PAY_MODES}
+            value={advanceMode}
+            onChange={(id) => setAdvanceMode(advanceMode === id ? null : id)}
+          />
+        </View>
+
+        {/* Delivery date (optional, same DateField as New Order) */}
+        <View style={styles.field}>
+          <Text style={styles.label}>Delivery date (optional)</Text>
+          <DateField
+            value={dueDate}
+            onChange={(v) => setDueDate(v)}
+            placeholder="When will the customer collect it?"
+            minimumDate={new Date()}
+            title="Delivery date"
+          />
+        </View>
+
         <View style={styles.balanceCard}>
           <Text style={styles.balanceCardLabel}>Balance due</Text>
           <Text style={styles.balanceCardValue}>{money(formBalance)}</Text>
         </View>
 
-        <Field label="General remarks" onLayout={regField('remarks')}>
-          <TextInput
-            style={[styles.input, styles.inputMulti]}
-            value={remarks}
-            onChangeText={setRemarks}
-            placeholder="Delivery date, special instructions, etc."
-            placeholderTextColor="#94A3B8"
-            multiline
-            onFocus={() => scrollToField('remarks')}
-          />
-        </Field>
+        {/* Add Another + Save, same line, same style */}
+        <View style={styles.footerRow}>
+          <Pressable
+            style={[styles.footerBtn, saving && { opacity: 0.7 }]}
+            onPress={addExtra}
+            disabled={saving}
+          >
+            <Plus size={18} color="#FFFFFF" />
+            <Text style={styles.primaryBtnText} numberOfLines={1}>
+              Add Another
+            </Text>
+          </Pressable>
 
-        <Pressable
-          style={[styles.primaryBtn, saving && { opacity: 0.7 }]}
-          onPress={handleCreate}
-          disabled={saving}
-        >
-          {saving ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <Text style={styles.primaryBtnText}>Save & create receipt</Text>
-          )}
-        </Pressable>
+          <Pressable
+            style={[styles.footerBtn, saving && { opacity: 0.7 }]}
+            onPress={handleCreate}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text
+                style={styles.primaryBtnText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
+                Save & create receipt
+              </Text>
+            )}
+          </Pressable>
+        </View>
       </ScrollView>
 
       <ErrorModal
@@ -992,6 +1037,33 @@ function Field({
   );
 }
 
+// Small radio group (radio + text only, no background) - same look as the New Order screen
+function RadioGroup({
+  options,
+  value,
+  onChange,
+}: {
+  options: { id: string; label: string }[];
+  value: string | null;
+  onChange: (id: string) => void;
+}) {
+  return (
+    <View style={styles.radioWrap}>
+      {options.map((o) => {
+        const on = o.id === value;
+        return (
+          <Pressable key={o.id} style={styles.radioItem} onPress={() => onChange(o.id)} hitSlop={6}>
+            <View style={[styles.radioOuter, on && styles.radioOuterOn]}>
+              {on && <View style={styles.radioInner} />}
+            </View>
+            <Text style={[styles.radioLabel, on && styles.radioLabelOn]}>{o.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function Line({ k, v, bold }: { k: string; v: string; bold?: boolean }) {
   return (
     <View style={styles.line}>
@@ -1017,13 +1089,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#0F172A',
   },
-  inputMulti: {
-    height: undefined,
-    minHeight: 76,
-    paddingTop: 12,
-    paddingBottom: 12,
-    textAlignVertical: 'top',
-  },
+  stackedInput: { marginBottom: 10 },
   twoCol: { flexDirection: 'row', gap: 12 },
 
   extraHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
@@ -1040,20 +1106,23 @@ const styles = StyleSheet.create({
   itemRemarkInput: {
     marginTop: 10, // same gap as between the other inputs
   },
-  addMoreBtn: {
-    flexDirection: 'row',
+
+  // Radio buttons (same as New Order)
+  radioWrap: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 18, rowGap: 8 },
+  radioItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 2 },
+  radioOuter: {
+    width: 15,
+    height: 15,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: colors.primary,
-    backgroundColor: '#FFFFFF',
-    marginBottom: 14,
   },
-  addMoreText: { color: colors.primary, fontWeight: '700', fontSize: 13 },
+  radioOuterOn: { borderColor: colors.primary },
+  radioInner: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.primary },
+  radioLabel: { fontSize: 13, color: '#64748B', fontWeight: '500' },
+  radioLabelOn: { color: '#0F172A', fontWeight: '700' },
 
   balanceCard: {
     flexDirection: 'row',
@@ -1069,6 +1138,20 @@ const styles = StyleSheet.create({
   },
   balanceCardLabel: { fontSize: 13, fontWeight: '700', color: '#B06000' },
   balanceCardValue: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+
+  // Bottom buttons: same line, equal width, same size and style
+  footerRow: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  footerBtn: {
+    flex: 1,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: '#1E3A8A',
+    flexDirection: 'row',
+    gap: 6,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 
   primaryBtn: {
     marginTop: 6,
@@ -1111,6 +1194,20 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   deliveredBannerText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#137333' },
+
+  // Delivery date banner (screen only)
+  dueBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+  },
+  dueBannerText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1E3A8A' },
 
   // Ready state
   readyBtn: {

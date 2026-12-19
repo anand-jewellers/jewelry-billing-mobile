@@ -12,6 +12,7 @@ export interface RepairOrder {
   weight: number | null;
   charge: number;
   advance: number;
+  advance_payment_mode: string | null; // NEW
   remarks: string | null;
   status: string; // 'received' | 'ready' | 'delivered'
   created_at: string;
@@ -19,6 +20,7 @@ export interface RepairOrder {
   final_payment: number; // balance collected on delivery
   final_payment_mode: string | null;
   delivered_at: string | null;
+  due_date: string | null; // NEW ('YYYY-MM-DD')
 }
 
 export interface CreateRepairInput {
@@ -29,7 +31,9 @@ export interface CreateRepairInput {
   weight: number | null;
   charge: number;
   advance: number;
+  advanceMode: string | null; // NEW
   remarks: string;
+  dueDate: string | null; // NEW
 }
 
 export interface PayPart {
@@ -45,10 +49,12 @@ function normalize(r: any): RepairOrder {
     weight: r.weight == null ? null : Number(r.weight),
     charge: Number(r.charge ?? 0),
     advance: Number(r.advance ?? 0),
+    advance_payment_mode: r.advance_payment_mode ?? null, // NEW
     final_payment: Number(r.final_payment ?? 0),
     final_payment_mode: r.final_payment_mode ?? null,
     ready_at: r.ready_at ?? null,
     delivered_at: r.delivered_at ?? null,
+    due_date: r.due_date ?? null, // NEW
   };
 }
 
@@ -81,7 +87,9 @@ export async function createRepairOrder(input: CreateRepairInput): Promise<Repai
       weight: input.weight,
       charge: input.charge,
       advance: input.advance,
+      advance_payment_mode: input.advance > 0 ? input.advanceMode : null, // NEW
       remarks: input.remarks || null,
+      due_date: input.dueDate || null, // NEW
     })
     .select('*')
     .single();
