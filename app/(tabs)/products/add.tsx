@@ -13,7 +13,9 @@ import { ErrorModal } from '../../../src/components/ui/ErrorModal';
 import { CollapsibleCard } from '../../../src/components/ui/CollapsibleCard';
 import { ModernToggle } from '../../../src/components/ui/ModernToggle';
 import { ImagePickerGrid, PickedImage } from '../../../src/components/product/ImagePickerGrid';
-import { MultiProductSection, type MultiRow } from '../../../src/components/product/MultiProductSection';
+import {
+  MultiProductSection, savePieceRows, type MultiRow, type PieceRow,
+} from '../../../src/components/product/MultiProductSection';
 import {
   getMetals, getPurities, getCategories, getSubcategories, getStoneNames,
   createProduct, insertProductImages, saveProductCharges,
@@ -219,6 +221,12 @@ function AddProductScreenInner() {
 
   const [pieceAmount, setPieceAmount] = useState('');
   const isPiece = isPiecePurityName(selectedPurity?.label);
+  const [pieceRows, setPieceRows] = useState<PieceRow[]>([]);
+  const pieceCount = pieceRows.reduce((s, r) => s + r.qty, 0);
+  const pieceTotal = pieceRows.reduce((s, r) => s + r.qty * r.amount, 0);
+
+  // Rates belong to one purity, so clear the list when the purity changes.
+  useEffect(() => { setPieceRows([]); }, [purityId]);
 
   // Piece-rate master (A = 1000, B = 2000 ...) for the selected PR purity.
   const [pieceRates, setPieceRates] = useState<{ id: string; name: string; label: string; amount: number }[]>([]);
@@ -394,6 +402,8 @@ function AddProductScreenInner() {
 
   // ---------- Inline "Add New" handlers for the master-data dropdowns ----------
 
+  // for piece rate multiple add i want to set quantity for each row and then save all rows at once for example i create a product name silver ring 22 with piece rate A and quantity 5 so it create 5 silver ring with A piece rate
+
   async function handleAddCategory(name: string): Promise<SelectOption> {
     const created = await createCategory({ name });
     const opt: SelectOption = { id: created.id, label: created.name };
@@ -499,6 +509,41 @@ function AddProductScreenInner() {
       }, SAVED_POPUP_AUTO_NAV_MS);
     } catch (e: any) {
       showError(e.message ?? 'Failed to save product', 'Could not save product');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+
+  async function handleSavePieces() {
+    if (!currentStaff) { showError('Please log in again.', 'Session expired'); return; }
+    if (!metalId || !purityId) { showError('Select metal and purity', 'Missing information'); return; }
+    if (!pieceRows.length) { showError('Add at least one item to the list', 'Missing information'); return; }
+
+    setSaving(true);
+    try {
+      await savePieceRows(
+        pieceRows,
+        {
+          category_id: categoryId,
+          subcategory_id: subcategoryId,
+          metal_id: metalId,
+          purity_id: purityId,
+          hsn_code: hsnCode || undefined,
+        },
+        currentStaff.id
+      );
+
+      try {
+        await notify('product', 'New products added', `${pieceCount} products were added to inventory`);
+      } catch (e) {
+        console.warn('Failed to send product notification', e);
+      }
+
+      setPieceRows([]);
+      router.replace(PRODUCT_LIST_ROUTE as never);
+    } catch (e: any) {
+      showError(e.message ?? 'Failed to save', 'Could not save products');
     } finally {
       setSaving(false);
     }
@@ -669,6 +714,12 @@ function AddProductScreenInner() {
               onChange={setMultiRows}
               is916={is916}
               onError={(m) => showError(m, 'Missing information')}
+              piece={isPiece ? {
+                rates: pieceRates,
+                rows: pieceRows,
+                onChange: setPieceRows,
+                disabled: saving,
+              } : undefined}
             />
           </>
         ) : (
@@ -710,7 +761,7 @@ function AddProductScreenInner() {
             {metalPurityCard}
 
             {isPiece ? (
-              <Card title="Piece Rate" hint="pick a rate, amount is editable">
+              <Card title="Piece Rate" hint="">
                 <Field label="Rate *">
                   <RadioGroup
                     options={pieceRates}
@@ -729,7 +780,7 @@ function AddProductScreenInner() {
                     onChangeText={setPieceAmount}
                   />
                 </Field>
-                <Text style={styles.helperText}>Fixed price. No weight, VA or making charge.</Text>
+                {/* <Text style={styles.helperText}>Fixed price. No weight, VA or making charge.</Text> */}
               </Card>
             ) : (
               <>
@@ -1000,26 +1051,28 @@ function AddProductScreenInner() {
       <View style={styles.footer}>
         <View>
           <Text style={styles.footerLabel}>
-            {multiMode ? `${multiRows.length} products` : isPiece ? 'Total amount' : 'Net weight'}
+            {multiMode
+              ? `${isPiece ? pieceCount : multiRows.length} products`
+              : isPiece ? 'Total amount' : 'Net weight'}
           </Text>
           <Text style={styles.footerValue}>
-            {multiMode
-              ? `${multiNet.toFixed(3)} g`
-              : isPiece
-                ? `₹${(parseFloat(pieceAmount) || 0).toLocaleString('en-IN')}`
-                : `${netWeight.toFixed(3)} g`}
+            {isPiece
+              ? `₹${(multiMode ? pieceTotal : parseFloat(pieceAmount) || 0).toLocaleString('en-IN')}`
+              : `${(multiMode ? multiNet : netWeight).toFixed(3)} g`}
           </Text>
         </View>
         <TouchableOpacity
           style={[styles.saveBtn, saving && { opacity: 0.7 }]}
-          onPress={multiMode ? handleSaveMultiple : handleSave}
+          onPress={!multiMode ? handleSave : isPiece ? handleSavePieces : handleSaveMultiple}
           disabled={saving}
         >
           {saving ? (
             <ActivityIndicator color="#fff" />
           ) : (
             <Text style={styles.saveBtnText}>
-              {multiMode ? `Save ${multiRows.length} Products` : 'Save Product'}
+              {multiMode
+                ? `Save ${isPiece ? pieceCount : multiRows.length} Products`
+                : 'Save Product'}
             </Text>
           )}
         </TouchableOpacity>

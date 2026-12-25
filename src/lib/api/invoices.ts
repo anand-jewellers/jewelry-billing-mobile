@@ -493,6 +493,7 @@ export interface InvoiceListItem {
   paid_now_amount?: number;  // cash / card / upi received at billing
   // Filled in by listInvoices() from the invoices table (list label only)
   is_edited?: boolean;
+  paid_amount?: number; // from the invoices table
 }
 
 export interface ListInvoicesParams {
@@ -581,22 +582,25 @@ export async function listInvoices(params: ListInvoicesParams = {}): Promise<Lis
       console.warn('[listInvoices] could not load payment splits:', e);
     }
 
-    // "Edited" label: read straight from the invoices table, so invoice_list_view
-    // does not need to change. If this lookup fails the list still loads.
+    // "Edited" label + paid amount: read straight from the invoices table, so
+    // invoice_list_view does not need to change. If this fails the list still loads.
     try {
-      const { data: editedRows, error: editedErr } = await supabase
+      const { data: extraRows, error: extraErr } = await supabase
         .from('invoices')
-        .select('id, is_edited')
-        .in('id', rows.map((r) => r.id))
-        .eq('is_edited', true);
-      if (editedErr) throw editedErr;
+        .select('id, is_edited, paid_amount')
+        .in('id', rows.map((r) => r.id));
+      if (extraErr) throw extraErr;
 
-      const editedIds = new Set((editedRows ?? []).map((r: any) => r.id as string));
-      for (const r of rows) r.is_edited = editedIds.has(r.id);
+      const extras = new Map((extraRows ?? []).map((r: any) => [r.id as string, r]));
+      for (const r of rows) {
+        const extra = extras.get(r.id);
+        r.is_edited = !!extra?.is_edited;
+        r.paid_amount = extra ? Number(extra.paid_amount) || 0 : undefined;
+      }
     } catch (e) {
-      console.warn('[listInvoices] could not load edited flags:', e);
+      console.warn('[listInvoices] could not load edited flags / paid amounts:', e);
     }
-  }
+  } // closes: if (rows.length > 0)
 
   return {
     rows,
@@ -604,7 +608,7 @@ export async function listInvoices(params: ListInvoicesParams = {}): Promise<Lis
     total,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   };
-}
+} // closes: listInvoices
 
 // ---------------------------------------------------------
 // Dashboard
@@ -620,7 +624,8 @@ export interface DashboardSummary {
 }
 
 export async function getDashboardSummary(): Promise<DashboardSummary> {
-  const today = new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
   const [todayInvoicesRes, customersRes, productsRes, pendingRes] = await Promise.all([
     supabase

@@ -163,6 +163,10 @@ function FocusInput(props: TextInputProps) {
   );
 }
 
+function Required() {
+  return <Text style={styles.required}> *</Text>;
+}
+
 
 // ---------- Small radio group (radio + text only, no background) ----------
 function RadioGroup({
@@ -585,11 +589,11 @@ export default function AddCustomerScreen() {
         scrollEventThrottle={16}
       >
         <Text style={styles.title}>New Order</Text>
+        <Text style={styles.sectionTitle}>Name & Phone<Required /></Text>
 
-        <Input label="Name" value={name} onChangeText={setName} placeholder="Customer name" />
-        <Input label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="10-digit mobile number" />
-        {/* <Input label="Email (optional)" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="customer@example.com" /> */}
-        <Input label="Address (optional)" value={address} onChangeText={setAddress} placeholder="Address" />
+        <Input label="" required value={name} onChangeText={setName} placeholder="Customer name" />
+        <Input label="" required value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="10-digit mobile number" />
+        {/* <Input label="" value={address} onChangeText={setAddress} placeholder="Address" /> */}
 
         {/* One old gold exchange for the whole customer — same component the invoice screen uses */}
         <ExchangeGoldSection
@@ -709,7 +713,7 @@ function OrderForm({
       <Text style={styles.sectionTitleFirst}>Reference Pictures</Text>
       <ImagePickerGrid images={d.images} onChange={(images) => onPatch({ images })} />
 
-      <Text style={styles.sectionTitle}>Category</Text>
+      <Text style={styles.sectionTitle}>Category<Required /></Text>
       <SelectField
         label="Category"
         value={d.categoryId}
@@ -720,14 +724,14 @@ function OrderForm({
 
       {/* Metal & purity: radio buttons, Gold + 91.6 selected by default */}
       <Text style={styles.sectionTitle}>Metal & Purity</Text>
-      <Text style={styles.label}>Metal</Text>
+      <Text style={styles.label}>Metal<Required /></Text>
       <RadioGroup
         options={metals}
         value={d.metalId}
         onChange={(id) => onMetalChange(id)}
         emptyText="No metals found"
       />
-      <Text style={[styles.label, styles.radioLabelGap]}>Purity</Text>
+      <Text style={[styles.label, styles.radioLabelGap]}>Purity<Required /></Text>
       <RadioGroup
         options={purityOptions}
         value={d.purityId}
@@ -739,7 +743,7 @@ function OrderForm({
       <Text style={styles.sectionTitle}>Weight</Text>
       <View style={styles.row}>
         <View style={styles.rowInput}>
-          <Text style={styles.label}>Min (g) *</Text>
+          <Text style={styles.label}>Min (g)<Required /></Text>
           <TextInput
             style={styles.input}
             placeholder="0"
@@ -810,7 +814,7 @@ function OrderForm({
         </View>
       </View>
 
-      <Text style={styles.sectionTitle}>Issued to Goldsmith (optional)</Text>
+      <Text style={styles.sectionTitle}>Issued to Goldsmith</Text>
       <TextInput
         style={styles.input}
         placeholder="Goldsmith name"
@@ -830,20 +834,22 @@ function OrderForm({
       <Text style={styles.sectionTitle}>Advance Payment</Text>
       <TextInput
         style={styles.input}
-        placeholder="Advance amount ₹ (optional)"
+        placeholder="Advance amount ₹"
         placeholderTextColor={colors.textMuted}
         keyboardType="decimal-pad"
         value={d.advanceAmount}
         onChangeText={(t) => onPatch({ advanceAmount: t })}
       />
-      <Text style={styles.label}>Payment mode</Text>
+      <Text style={styles.label}>
+        Payment mode{parseFloat(d.advanceAmount) > 0 && <Required />}
+      </Text>
       <RadioGroup
         options={PAYMENT_MODES.map((m) => ({ id: m, label: m }))}
         value={d.paymentMode}
         onChange={(id) => onPatch({ paymentMode: d.paymentMode === id ? null : (id as PaymentMode) })}
       />
 
-      <Text style={styles.sectionTitle}>Due Date (optional)</Text>
+      <Text style={styles.sectionTitle}>Due Date</Text>
       <DateField
         value={d.dueDate}
         onChange={(v) => onPatch({ dueDate: v })}
@@ -852,7 +858,7 @@ function OrderForm({
         title="Due date"
       />
 
-      <Text style={styles.sectionTitle}>Order Notes (optional)</Text>
+      <Text style={styles.sectionTitle}>Order Notes</Text>
       <TextInput
         style={[styles.input, styles.notesInput]}
         placeholder="Design reference, special instructions"
@@ -974,4 +980,5 @@ const styles = StyleSheet.create({
   footerBtnFilled: { backgroundColor: colors.primary },
   footerBtnText: { fontSize: 15, fontWeight: '700' },
   footerBtnDisabled: { opacity: 0.6 },
+  required: { color: colors.error ?? 'red', fontWeight: '700' },
 });

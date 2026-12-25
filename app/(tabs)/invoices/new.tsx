@@ -1715,1357 +1715,1326 @@ function NewInvoiceScreenInner() {
     loadPrintCfg().catch(() => { });
   }, []);
 
-  // Thermal (direct, no dialog) and the final bill (print dialog) start at the
-  // same time. Errors are only logged.
-  const autoPrintBoth = async (invoiceId: string) => {
-    let inv: InvoiceDetail;
-    let cfg: Awaited<ReturnType<typeof loadPrintCfg>>;
+  // After a NEW invoice is saved: open the final bill print dialog only.
+  // The thermal receipt is NOT printed here (use the Thermal Bill button
+  // on the invoice page). Errors are only logged.
+  const autoPrintFinalBill = async (invoiceId: string) => {
     try {
-      [inv, cfg] = await Promise.all([getInvoiceById(invoiceId), loadPrintCfg()]);
-    } catch (e) {
-      console.warn('[autoPrint] could not prepare printing:', e);
-      return;
-    }
-
-    const thermal = (async () => {
-      const printer = await getConnectedPrinter();
-      try {
-        await printThermalReceiptDirect(printer, inv, cfg.shop, cfg.display);
-      } finally {
-        await disconnectActive();
-      }
-    })();
-
-    const finalBill = (async () => {
+      const [inv, cfg] = await Promise.all([getInvoiceById(invoiceId), loadPrintCfg()]);
       const html = buildInvoiceHtml(inv, cfg.shop, { ...cfg.display, purity_names: cfg.purityNames });
       await printHtml(html);
-    })();
-
-    const [t, f] = await Promise.allSettled([thermal, finalBill]);
-    if (t.status === 'rejected') console.warn('[autoPrint] thermal failed:', t.reason);
-    if (f.status === 'rejected') console.warn('[autoPrint] final bill failed:', f.reason);
+    } catch (e) {
+      console.warn('[autoPrint] final bill failed:', e);
+    }
   };
 
-
-
   // =========================================================
-  // Save final invoice  (the "Generate" / "Save Changes" button)
-  //
-  // NEW invoice:
-  //   The estimate is NOT deleted here. After the invoice is created the
-  //   estimate stays in "Held Bills" (tagged with the bill number) until
-  //   its 4 hours are up or it is deleted manually. From then on it opens
-  //   read-only: print only, no editing, no second invoice.
-  //   If the cashier never pressed Hold, a snapshot is saved now so the
-  //   estimate still exists for 4 hours after the sale.
-  //
-  // EDIT (?editId=...):
-  //   The saved invoice is permanently overwritten (same number and date)
-  //   and marked as edited. No held copy, no notification, no order linking.
+  // Save final invoice ...
   // =========================================================
 
-  const handleSaveInvoice = async () => {
-    if (readOnly) return; // billed estimates can never be invoiced again
-    if (saving) return;
+    const handleSaveInvoice = async () => {
+      if (readOnly) return; // billed estimates can never be invoiced again
+      if (saving) return;
 
-    if (items.length === 0) {
-      setErrorTitle('No items');
-      setErrorMessage('Add at least one item before generating the bill.');
-      return;
-    }
+      if (items.length === 0) {
+        setErrorTitle('No items');
+        setErrorMessage('Add at least one item before generating the bill.');
+        return;
+      }
 
-    // Final amount checks (receive mode AND payout mode)
-    if (Math.abs(baseNet) > 0.01 && finalTouched && finalAmountText.trim() !== '' && !finalIsSet) {
-      setErrorTitle('Invalid final amount');
-      setErrorMessage('Enter a valid number in the FINAL AMOUNT box.');
-      return;
-    }
-    if (finalNegative) {
-      setErrorTitle('Invalid final amount');
-      setErrorMessage(
-        payoutMode
-          ? 'Amount paid to the customer cannot be less than zero.'
-          : 'Final amount cannot be less than zero.'
-      );
-      return;
-    }
-    if (finalTooHigh) {
-      setErrorTitle('Final amount too high');
-      setErrorMessage(`Final amount cannot be more than the bill amount (₹${baseNet.toLocaleString('en-IN')}).`);
-      return;
-    }
-    if (payoutTooHigh) {
-      setErrorTitle('Payout too high');
-      setErrorMessage(
-        `Amount paid to the customer cannot be more than the old gold value (₹${exchangeTotal.toLocaleString('en-IN')}).`
-      );
-      return;
-    }
-    if ((advanceOn && advanceExtra <= 0) || (chitOn && chitExtra <= 0)) {
-      setErrorTitle('Amount required');
-      setErrorMessage('Enter the amount for the ticked Advance / Chit Fund, or untick it.');
-      return;
-    }
-
-    // Payment checks (money to receive OR money to pay out)
-    if (settleAmount > 0) {
-      const what = shopPays ? 'amount to pay the customer' : 'amount due';
-
-      if (!paymentChoice) {
-        setErrorTitle('Payment mode required');
+      // Final amount checks (receive mode AND payout mode)
+      if (Math.abs(baseNet) > 0.01 && finalTouched && finalAmountText.trim() !== '' && !finalIsSet) {
+        setErrorTitle('Invalid final amount');
+        setErrorMessage('Enter a valid number in the FINAL AMOUNT box.');
+        return;
+      }
+      if (finalNegative) {
+        setErrorTitle('Invalid final amount');
         setErrorMessage(
-          shopPays ? 'Select how you are paying the customer.' : 'Please select a payment mode.'
+          payoutMode
+            ? 'Amount paid to the customer cannot be less than zero.'
+            : 'Final amount cannot be less than zero.'
         );
         return;
       }
+      if (finalTooHigh) {
+        setErrorTitle('Final amount too high');
+        setErrorMessage(`Final amount cannot be more than the bill amount (₹${baseNet.toLocaleString('en-IN')}).`);
+        return;
+      }
+      if (payoutTooHigh) {
+        setErrorTitle('Payout too high');
+        setErrorMessage(
+          `Amount paid to the customer cannot be more than the old gold value (₹${exchangeTotal.toLocaleString('en-IN')}).`
+        );
+        return;
+      }
+      if ((advanceOn && advanceExtra <= 0) || (chitOn && chitExtra <= 0)) {
+        setErrorTitle('Amount required');
+        setErrorMessage('Enter the amount for the ticked Advance / Chit Fund, or untick it.');
+        return;
+      }
 
-      if (paymentChoice === 'multi') {
-        if (multiRows.some((r) => multiAmount(r) > 0 && !r.mode)) {
+      // Payment checks (money to receive OR money to pay out)
+      if (settleAmount > 0) {
+        const what = shopPays ? 'amount to pay the customer' : 'amount due';
+
+        if (!paymentChoice) {
           setErrorTitle('Payment mode required');
-          setErrorMessage('Please select a mode for every payment row that has an amount.');
-          return;
-        }
-        if (Math.abs(multiRemaining) > 0.01) {
-          setErrorTitle('Multi payment total does not match');
           setErrorMessage(
-            multiRemaining > 0
-              ? `Payments are short by ₹${multiRemaining.toLocaleString('en-IN')} of the ${what}.`
-              : `Payments exceed the ${what} by ₹${Math.abs(multiRemaining).toLocaleString('en-IN')}.`
+            shopPays ? 'Select how you are paying the customer.' : 'Please select a payment mode.'
           );
           return;
         }
-      }
 
-      // Paid-now amount and mode are optional. Leave both empty = the full
-      // amount stays due (or "pay later" for a payout).
-      if (paymentChoice === 'part') {
-        // If the cashier DID type an amount, a mode is needed, otherwise that money
-        // would silently vanish from the splits.
-        if (partPaid > 0 && !partMode) {
-          setErrorTitle('Payment mode required');
-          setErrorMessage('Select the payment mode for the amount paid now, or clear the amount.');
-          return;
+        if (paymentChoice === 'multi') {
+          if (multiRows.some((r) => multiAmount(r) > 0 && !r.mode)) {
+            setErrorTitle('Payment mode required');
+            setErrorMessage('Please select a mode for every payment row that has an amount.');
+            return;
+          }
+          if (Math.abs(multiRemaining) > 0.01) {
+            setErrorTitle('Multi payment total does not match');
+            setErrorMessage(
+              multiRemaining > 0
+                ? `Payments are short by ₹${multiRemaining.toLocaleString('en-IN')} of the ${what}.`
+                : `Payments exceed the ${what} by ₹${Math.abs(multiRemaining).toLocaleString('en-IN')}.`
+            );
+            return;
+          }
         }
-        if (partPaid > settleAmount + 0.01) {
-          setErrorTitle('Amount too high');
-          setErrorMessage(`Amount paid cannot be more than the ${what} (₹${settleAmount.toLocaleString('en-IN')}).`);
-          return;
-        }
-      }
-    }
 
-    const splitsToSave = buildSplits();
-
-    setSaving(true);
-
-    try {
-      if (activeHeldId) {
-        const latest = await getHeldEstimate(activeHeldId);
-        if (latest?.billedInvoiceNumber) {
-          setErrorTitle('Already billed');
-          setErrorMessage(`This estimate was already billed as ${latest.billedInvoiceNumber} on another device.`);
-          return;
+        // Paid-now amount and mode are optional. Leave both empty = the full
+        // amount stays due (or "pay later" for a payout).
+        if (paymentChoice === 'part') {
+          // If the cashier DID type an amount, a mode is needed, otherwise that money
+          // would silently vanish from the splits.
+          if (partPaid > 0 && !partMode) {
+            setErrorTitle('Payment mode required');
+            setErrorMessage('Select the payment mode for the amount paid now, or clear the amount.');
+            return;
+          }
+          if (partPaid > settleAmount + 0.01) {
+            setErrorTitle('Amount too high');
+            setErrorMessage(`Amount paid cannot be more than the ${what} (₹${settleAmount.toLocaleString('en-IN')}).`);
+            return;
+          }
         }
       }
 
-      if (editId && !currentStaff) {
-        setErrorTitle('Session expired');
-        setErrorMessage('Please log in again.');
-        return;
-      }
+      const splitsToSave = buildSplits();
 
-      const invoicePayload: CreateInvoiceInput = {
-        customerId: resolvedCustomerId,
-        customerName: customerName.trim() || 'Walk-in Customer',
-        customerMobile: customerPhone.trim() || null,
-        // withoutGst may drop fields, so re-attach them from the editable items
-        items: billItems.map((b) => {
-          const src = items.find((i) => i.id === b.id);
-          return {
-            ...b,
-            remark: src?.remark ?? null,
-            stone_id: src?.stone_id ?? null,
-            stone_name: src?.stone_name ?? null,
-          };
-        }),
-        metals,
-        purities,
-        subtotal: totals.taxableTotal,
-        invoiceDiscount: totals.discount,
-        taxAmount: totals.taxTotal,
-        grandTotal: totals.grandTotal,
-        paidAmount: totals.paid,
-        balanceAmount: netBalanceDue,
-        cgstTotal: totals.cgstTotal,
-        sgstTotal: totals.sgstTotal,
-        igstTotal: totals.igstTotal,
-        makingTotal: totals.makingTotal,
-        vaChargesTotal: totals.vaTotal,
-        paymentSplits: splitsToSave,
-        exchangeItems,
-        exchangeTotal,
-        // Invoice-level column keeps a combined text of all item remarks
-        remark: combinedRemark,
-      };
-
-      const invoice = editId
-        ? await updateInvoice(editId, invoicePayload, currentStaff!.id)
-        : await createInvoice(invoicePayload);
-
-      // Editing: no held-estimate copy, no order linking — just go back to the bill.
-      if (editId) {
-        router.replace(`/invoices/${invoice.id}`);
-        return;
-      }
-
-      // NEW invoice only: print thermal + final bill automatically.
-      await autoPrintBoth(invoice.id);
-
-      // Keep the estimate for its 4 hours, tagged as billed (read-only).
-      try {
-        await saveHeldEstimate({
-          id: activeHeldId,
-          label: customerName.trim() || 'Walk-in Customer',
-          grandTotal: netFinalAmount,
-          keepExpiry: true,
-          billedInvoiceId: invoice.id,
-          billedInvoiceNumber: invoice.invoice_number,
-          data: buildHeldData(),
-        });
-      } catch (heldError) {
-        console.warn('Failed to keep estimate after billing', heldError);
-      }
+      setSaving(true);
 
       try {
-        await notify(
-          'invoice',
-          creditAmount > 0 ? 'Part payment invoice billed' : 'New invoice billed',
-          `Invoice for ${customerName.trim() || 'Walk-in'} — ₹${totals.grandTotal.toLocaleString('en-IN')}` +
-          (netBalanceDue > 0 ? ` (due ₹${netBalanceDue.toLocaleString('en-IN')})` : '')
-        );
-      } catch (notifyError) {
-        console.warn('Failed to send invoice notification', notifyError);
-      }
+        if (activeHeldId) {
+          const latest = await getHeldEstimate(activeHeldId);
+          if (latest?.billedInvoiceNumber) {
+            setErrorTitle('Already billed');
+            setErrorMessage(`This estimate was already billed as ${latest.billedInvoiceNumber} on another device.`);
+            return;
+          }
+        }
 
-      if (linkedOrderId) {
+        if (editId && !currentStaff) {
+          setErrorTitle('Session expired');
+          setErrorMessage('Please log in again.');
+          return;
+        }
+
+        const invoicePayload: CreateInvoiceInput = {
+          customerId: resolvedCustomerId,
+          customerName: customerName.trim() || 'Walk-in Customer',
+          customerMobile: customerPhone.trim() || null,
+          // withoutGst may drop fields, so re-attach them from the editable items
+          items: billItems.map((b) => {
+            const src = items.find((i) => i.id === b.id);
+            return {
+              ...b,
+              remark: src?.remark ?? null,
+              stone_id: src?.stone_id ?? null,
+              stone_name: src?.stone_name ?? null,
+            };
+          }),
+          metals,
+          purities,
+          subtotal: totals.taxableTotal,
+          invoiceDiscount: totals.discount,
+          taxAmount: totals.taxTotal,
+          grandTotal: totals.grandTotal,
+          paidAmount: totals.paid,
+          balanceAmount: netBalanceDue,
+          cgstTotal: totals.cgstTotal,
+          sgstTotal: totals.sgstTotal,
+          igstTotal: totals.igstTotal,
+          makingTotal: totals.makingTotal,
+          vaChargesTotal: totals.vaTotal,
+          paymentSplits: splitsToSave,
+          exchangeItems,
+          exchangeTotal,
+          // Invoice-level column keeps a combined text of all item remarks
+          remark: combinedRemark,
+        };
+
+        const invoice = editId
+          ? await updateInvoice(editId, invoicePayload, currentStaff!.id)
+          : await createInvoice(invoicePayload);
+
+        // Editing: no held-estimate copy, no order linking — just go back to the bill.
+        if (editId) {
+          router.replace(`/invoices/${invoice.id}`);
+          return;
+        }
+
+        // NEW invoice only: print thermal + final bill automatically.
+        // NEW invoice only: open the final bill print dialog (no await).
+        void autoPrintFinalBill(invoice.id);
+
+        // Keep the estimate for its 4 hours, tagged as billed (read-only).
         try {
-          await completeCustomerOrderWithInvoice(linkedOrderId, invoice.id);
-        } catch (linkError: any) {
-          console.warn('Failed to link order to invoice', linkError);
-          showError(
-            'Order not marked as invoiced',
-            `Invoice ${invoice.invoice_number} was saved, but the order could not be updated: ${linkError?.message ?? 'unknown error'}`,
-            () => router.replace(`/invoices/${invoice.id}`)
-          );
-          return;
-        }
-      }
-
-      router.replace(`/invoices/${invoice.id}`);
-    } catch (e: any) {
-      setErrorTitle(editId ? 'Could not save changes' : 'Could not save invoice');
-      setErrorMessage(e?.message ?? 'Unknown error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // "Generate" / "Save Changes" button: saves the bill (optionally after a confirmation).
-  const handleGenerate = () => {
-    if (!CONFIRM_BEFORE_GENERATE) {
-      handleSaveInvoice();
-      return;
-    }
-    setConfirmGenerateOpen(true);
-  };
-
-
-
-  const scrollRef = useRef<ScrollView>(null);
-  const scrollY = useRef(0);
-  const keyboardTop = useRef<number | null>(null);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
-
-
-  // Scrolls just enough so the focused input sits above the keyboard.
-  const scrollFocusedIntoView = () => {
-    const input = (TextInput as any).State?.currentlyFocusedInput?.();
-    if (!input) return;
-    setTimeout(() => {
-      input.measureInWindow((_x: number, y: number, _w: number, h: number) => {
-        const limit = keyboardTop.current;
-        if (limit == null) return;
-        const bottom = y + h + 16; // 16px breathing room
-        if (bottom > limit) {
-          scrollRef.current?.scrollTo({
-            y: scrollY.current + (bottom - limit),
-            animated: true,
+          await saveHeldEstimate({
+            id: activeHeldId,
+            label: customerName.trim() || 'Walk-in Customer',
+            grandTotal: netFinalAmount,
+            keepExpiry: true,
+            billedInvoiceId: invoice.id,
+            billedInvoiceNumber: invoice.invoice_number,
+            data: buildHeldData(),
           });
+        } catch (heldError) {
+          console.warn('Failed to keep estimate after billing', heldError);
         }
-      });
-    }, 100);
-  };
 
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      keyboardTop.current = e.endCoordinates.screenY;
-      setKeyboardHeight(e.endCoordinates.height);
-      scrollFocusedIntoView();
-    });
-    const hide = Keyboard.addListener('keyboardDidHide', () => {
-      keyboardTop.current = null;
-      setKeyboardHeight(0);
-    });
-    return () => {
-      show.remove();
-      hide.remove();
+        try {
+          await notify(
+            'invoice',
+            creditAmount > 0 ? 'Part payment invoice billed' : 'New invoice billed',
+            `Invoice for ${customerName.trim() || 'Walk-in'} — ₹${totals.grandTotal.toLocaleString('en-IN')}` +
+            (netBalanceDue > 0 ? ` (due ₹${netBalanceDue.toLocaleString('en-IN')})` : '')
+          );
+        } catch (notifyError) {
+          console.warn('Failed to send invoice notification', notifyError);
+        }
+
+        if (linkedOrderId) {
+          try {
+            await completeCustomerOrderWithInvoice(linkedOrderId, invoice.id);
+          } catch (linkError: any) {
+            console.warn('Failed to link order to invoice', linkError);
+            showError(
+              'Order not marked as invoiced',
+              `Invoice ${invoice.invoice_number} was saved, but the order could not be updated: ${linkError?.message ?? 'unknown error'}`,
+              () => router.replace(`/invoices/${invoice.id}`)
+            );
+            return;
+          }
+        }
+
+        router.replace(`/invoices/${invoice.id}`);
+      } catch (e: any) {
+        setErrorTitle(editId ? 'Could not save changes' : 'Could not save invoice');
+        setErrorMessage(e?.message ?? 'Unknown error');
+      } finally {
+        setSaving(false);
+      }
     };
-  }, []);
+
+    // "Generate" / "Save Changes" button: saves the bill (optionally after a confirmation).
+    const handleGenerate = () => {
+      if (!CONFIRM_BEFORE_GENERATE) {
+        handleSaveInvoice();
+        return;
+      }
+      setConfirmGenerateOpen(true);
+    };
 
 
-  // =========================================================
-  // Loading screen
-  // =========================================================
 
-  if (loadingMaster) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator color={colors.primary} />
-      </View>
-    );
-  }
+    const scrollRef = useRef<ScrollView>(null);
+    const scrollY = useRef(0);
+    const keyboardTop = useRef<number | null>(null);
+    const [keyboardHeight, setKeyboardHeight] = useState(0);
 
 
-  // Reusable "Share Estimate on WhatsApp" button (used in read-only mode)
-  const shareEstimateButton = (
-    <Pressable
-      style={[
-        styles.printEstimateBtn,
-        (sharingEstimate || items.length === 0) && styles.footerBtnDisabled,
-      ]}
-      onPress={handleShareEstimate}
-      disabled={sharingEstimate || items.length === 0}
-    >
-      <Text style={styles.printEstimateBtnText}>
-        {sharingEstimate ? 'Preparing…' : 'Share Estimate on WhatsApp'}
-      </Text>
-    </Pressable>
-  );
+    // Scrolls just enough so the focused input sits above the keyboard.
+    const scrollFocusedIntoView = () => {
+      const input = (TextInput as any).State?.currentlyFocusedInput?.();
+      if (!input) return;
+      setTimeout(() => {
+        input.measureInWindow((_x: number, y: number, _w: number, h: number) => {
+          const limit = keyboardTop.current;
+          if (limit == null) return;
+          const bottom = y + h + 16; // 16px breathing room
+          if (bottom > limit) {
+            scrollRef.current?.scrollTo({
+              y: scrollY.current + (bottom - limit),
+              animated: true,
+            });
+          }
+        });
+      }, 100);
+    };
 
-  // The FINAL AMOUNT box is typeable whenever there is an amount to settle,
-  // in either direction (customer pays, or the shop pays the customer).
-  const finalEditable = !readOnly && Math.abs(baseNet) > 0.01;
+    useEffect(() => {
+      const show = Keyboard.addListener('keyboardDidShow', (e) => {
+        keyboardTop.current = e.endCoordinates.screenY;
+        setKeyboardHeight(e.endCoordinates.height);
+        scrollFocusedIntoView();
+      });
+      const hide = Keyboard.addListener('keyboardDidHide', () => {
+        keyboardTop.current = null;
+        setKeyboardHeight(0);
+      });
+      return () => {
+        show.remove();
+        hide.remove();
+      };
+    }, []);
 
 
-  // =========================================================
-  // Screen
-  // =========================================================
+    // =========================================================
+    // Loading screen
+    // =========================================================
 
-  return (
-    <View style={styles.screen}>
-      <ScrollView
-        ref={scrollRef}
-        onScroll={(e) => {
-          scrollY.current = e.nativeEvent.contentOffset.y;
-        }}
-        scrollEventThrottle={16}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 + keyboardHeight }}
+    if (loadingMaster) {
+      return (
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      );
+    }
+
+
+    // Reusable "Share Estimate on WhatsApp" button (used in read-only mode)
+    const shareEstimateButton = (
+      <Pressable
+        style={[
+          styles.printEstimateBtn,
+          (sharingEstimate || items.length === 0) && styles.footerBtnDisabled,
+        ]}
+        onPress={handleShareEstimate}
+        disabled={sharingEstimate || items.length === 0}
       >
+        <Text style={styles.printEstimateBtnText}>
+          {sharingEstimate ? 'Preparing…' : 'Share Estimate on WhatsApp'}
+        </Text>
+      </Pressable>
+    );
 
-        {/* =================================================
+    // The FINAL AMOUNT box is typeable whenever there is an amount to settle,
+    // in either direction (customer pays, or the shop pays the customer).
+    const finalEditable = !readOnly && Math.abs(baseNet) > 0.01;
+
+
+    // =========================================================
+    // Screen
+    // =========================================================
+
+    return (
+      <View style={styles.screen}>
+        <ScrollView
+          ref={scrollRef}
+          onScroll={(e) => {
+            scrollY.current = e.nativeEvent.contentOffset.y;
+          }}
+          scrollEventThrottle={16}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 + keyboardHeight }}
+        >
+
+          {/* =================================================
             Editing banner — only when opened with ?editId=...
         ================================================= */}
 
-        {editId && (
-          <View style={styles.editBanner}>
-            <Text style={styles.editBannerTitle}>
-              ✎ Editing {editingNumber ?? 'invoice'}
-            </Text>
-            <Text style={styles.editBannerText}>
-              Saving replaces the existing bill permanently.
-            </Text>
-          </View>
-        )}
+          {editId && (
+            <View style={styles.editBanner}>
+              <Text style={styles.editBannerTitle}>
+                ✎ Editing {editingNumber ?? 'invoice'}
+              </Text>
+              <Text style={styles.editBannerText}>
+                Saving replaces the existing bill permanently.
+              </Text>
+            </View>
+          )}
 
 
-        {/* =================================================
+          {/* =================================================
             Billed banner — only for a held estimate that has
             already been billed (print only).
         ================================================= */}
 
-        {readOnly && (
-          <View style={styles.billedBanner}>
-            <Text style={styles.billedBannerTitle}>
-              ✓ Already billed{billedNumber ? ` · ${billedNumber}` : ''}
-            </Text>
-          </View>
-        )}
+          {readOnly && (
+            <View style={styles.billedBanner}>
+              <Text style={styles.billedBannerTitle}>
+                ✓ Already billed{billedNumber ? ` · ${billedNumber}` : ''}
+              </Text>
+            </View>
+          )}
 
 
-        {inlineError && <ShakeErrorCard key={inlineError.id} message={inlineError.text} />}
+          {inlineError && <ShakeErrorCard key={inlineError.id} message={inlineError.text} />}
 
-        {/* =================================================
+          {/* =================================================
             Customer (with autocomplete by name / phone)
         ================================================= */}
 
-        <TextInput
-          style={styles.input}
-          placeholder="Customer Name"
-          placeholderTextColor={colors.textMuted}
-          value={customerName}
-          onChangeText={onNameChange}
-          onFocus={onNameFocus}
-          editable={!readOnly}
-        />
+          <TextInput
+            style={styles.input}
+            placeholder="Customer Name"
+            placeholderTextColor={colors.textMuted}
+            value={customerName}
+            onChangeText={onNameChange}
+            onFocus={onNameFocus}
+            editable={!readOnly}
+          />
 
-        <TextInput
-          style={styles.input}
-          placeholder="Phone Number"
-          placeholderTextColor={colors.textMuted}
-          keyboardType="phone-pad"
-          value={customerPhone}
-          onChangeText={onPhoneChange}
-          onFocus={onPhoneFocus}
-          editable={!readOnly}
-        />
+          <TextInput
+            style={styles.input}
+            placeholder="Phone Number"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="phone-pad"
+            value={customerPhone}
+            onChangeText={onPhoneChange}
+            onFocus={onPhoneFocus}
+            editable={!readOnly}
+          />
 
-        {suggestions.length > 0 && (
-          <View style={styles.suggestBox}>
-            {suggestions.map((c) => (
-              <Pressable key={c.id} style={styles.suggestRow} onPress={() => selectCustomer(c)}>
-                <Text style={styles.suggestName}>{c.name}</Text>
-                <Text style={styles.suggestPhone}>{c.phone ?? '—'}</Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
+          {suggestions.length > 0 && (
+            <View style={styles.suggestBox}>
+              {suggestions.map((c) => (
+                <Pressable key={c.id} style={styles.suggestRow} onPress={() => selectCustomer(c)}>
+                  <Text style={styles.suggestName}>{c.name}</Text>
+                  <Text style={styles.suggestPhone}>{c.phone ?? '—'}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
 
-        {resolvedCustomerId && !readOnly && (
-          <Text style={styles.matchedText}>✓ Existing customer</Text>
-        )}
+          {resolvedCustomerId && !readOnly && (
+            <Text style={styles.matchedText}>✓ Existing customer</Text>
+          )}
 
-        <View style={styles.divider} />
+          <View style={styles.divider} />
 
 
-        {/* =================================================
+          {/* =================================================
             Products / Services
             Each item has its own LOC / Remark field.
         ================================================= */}
 
-        <Text style={styles.sectionTitle}>Products / Services</Text>
+          <Text style={styles.sectionTitle}>Products / Services</Text>
 
-        <Card padded={false} style={{ marginBottom: spacing.md }}>
-          {items.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No items yet. Scan a barcode or add manually.
-            </Text>
-          ) : (
-            billItems.map((item, idx) => (
-              <View key={item.id}>
-                <InvoiceItemRow
-                  item={item}
-                  metals={metals}
-                  purities={purities}
-                  onPress={() => {
-                    if (readOnly) return;
-                    setEditingItem(items.find((i) => i.id === item.id) ?? item);
-                    setSheetOpen(true);
-                  }}
-                  onRemove={() => {
-                    if (readOnly) return;
-                    removeItem(item.id);
-                  }}
-                />
-                <View style={styles.itemRemarkWrap}>
-                  <TextInput
-                    style={styles.itemRemarkInput}
-                    placeholder={`LOC / Remark ${idx + 1}`}
-                    placeholderTextColor={colors.textMuted}
-                    value={items.find((i) => i.id === item.id)?.remark ?? ''}
-                    onChangeText={(t) => updateItemRemark(item.id, t)}
-                    editable={!readOnly}
-                  />
-                </View>
-              </View>
-            ))
-          )}
-        </Card>
-
-        {!readOnly && (
-          <View style={styles.linkRow}>
-            <Pressable
-              style={styles.linkBtn}
-              onPress={() => {
-                setEditingItem(null);
-                setSheetOpen(true);
-              }}
-            >
-              <Plus size={16} color={colors.primary} />
-              <Text style={styles.linkText}>Add Manually</Text>
-            </Pressable>
-
-            <Pressable
-              style={styles.linkBtn}
-              onPress={() => setScannerOpen(true)}
-              disabled={scanBusy}
-            >
-              <Barcode size={16} color={colors.primary} />
-              <Text style={styles.linkText}>
-                {scanBusy ? 'Fetching…' : 'Scan to add'}
+          <Card padded={false} style={{ marginBottom: spacing.md }}>
+            {items.length === 0 ? (
+              <Text style={styles.emptyText}>
+                No items yet. Scan a barcode or add manually.
               </Text>
-            </Pressable>
+            ) : (
+              billItems.map((item, idx) => (
+                <View key={item.id}>
+                  <InvoiceItemRow
+                    item={item}
+                    metals={metals}
+                    purities={purities}
+                    onPress={() => {
+                      if (readOnly) return;
+                      setEditingItem(items.find((i) => i.id === item.id) ?? item);
+                      setSheetOpen(true);
+                    }}
+                    onRemove={() => {
+                      if (readOnly) return;
+                      removeItem(item.id);
+                    }}
+                  />
+                  <View style={styles.itemRemarkWrap}>
+                    <TextInput
+                      style={styles.itemRemarkInput}
+                      placeholder={`LOC / Remark ${idx + 1}`}
+                      placeholderTextColor={colors.textMuted}
+                      value={items.find((i) => i.id === item.id)?.remark ?? ''}
+                      onChangeText={(t) => updateItemRemark(item.id, t)}
+                      editable={!readOnly}
+                    />
+                  </View>
+                </View>
+              ))
+            )}
+          </Card>
 
-          </View>
-        )}
+          {!readOnly && (
+            <View style={styles.linkRow}>
+              <Pressable
+                style={styles.linkBtn}
+                onPress={() => {
+                  setEditingItem(null);
+                  setSheetOpen(true);
+                }}
+              >
+                <Plus size={16} color={colors.primary} />
+                <Text style={styles.linkText}>Add Manually</Text>
+              </Pressable>
 
-        {/* =================================================
+              <Pressable
+                style={styles.linkBtn}
+                onPress={() => setScannerOpen(true)}
+                disabled={scanBusy}
+              >
+                <Barcode size={16} color={colors.primary} />
+                <Text style={styles.linkText}>
+                  {scanBusy ? 'Fetching…' : 'Scan to add'}
+                </Text>
+              </Pressable>
+
+            </View>
+          )}
+
+          {/* =================================================
             Old Gold Exchange
         ================================================= */}
 
-        <ExchangeGoldSection
-          items={exchangeItems}
-          onChange={(list, total) => {
-            setExchangeItems(list);
-            setExchangeTotal(total);
-            setFinalAmountText('');
-            setFinalTouched(false);
-            setDueText('');
-            setDueTouched(false);
-          }}
-          metals={metals}
-          purities={purities}
-          fetchRate={getCurrentRate}
-          locked={readOnly}
-          onLockedAttempt={() => { }}
-        />
+          <ExchangeGoldSection
+            items={exchangeItems}
+            onChange={(list, total) => {
+              setExchangeItems(list);
+              setExchangeTotal(total);
+              setFinalAmountText('');
+              setFinalTouched(false);
+              setDueText('');
+              setDueTouched(false);
+            }}
+            metals={metals}
+            purities={purities}
+            fetchRate={getCurrentRate}
+            locked={readOnly}
+            onLockedAttempt={() => { }}
+          />
 
-        <View style={styles.divider} />
+          <View style={styles.divider} />
 
 
-        {/* =================================================
+          {/* =================================================
             Receipt Preview
             The FINAL AMOUNT row is a typeable box and the payment
             is picked with radio buttons.
         ================================================= */}
 
-        {items.length > 0 && (
-          <Card style={{ marginTop: spacing.md }}>
-            {/* Header row: title on the left, Apply GST checkbox on the right */}
-            <View style={styles.previewHeader}>
-              <Text style={[styles.totalsHeader, { marginBottom: 0 }]}>Receipt Preview</Text>
+          {items.length > 0 && (
+            <Card style={{ marginTop: spacing.md }}>
+              {/* Header row: title on the left, Apply GST checkbox on the right */}
+              <View style={styles.previewHeader}>
+                <Text style={[styles.totalsHeader, { marginBottom: 0 }]}>Receipt Preview</Text>
 
-              <Pressable
-                style={[styles.gstToggle, readOnly && styles.gstToggleLocked]}
-                onPress={handleToggleGst}
-                hitSlop={8}
-              >
-                <View style={[styles.checkbox, gstEnabled && styles.checkboxOn]}>
-                  {gstEnabled && <Check size={14} color="#fff" strokeWidth={3} />}
-                </View>
-                <Text style={styles.gstLabel}>Apply GST</Text>
-              </Pressable>
-            </View>
+                <Pressable
+                  style={[styles.gstToggle, readOnly && styles.gstToggleLocked]}
+                  onPress={handleToggleGst}
+                  hitSlop={8}
+                >
+                  <View style={[styles.checkbox, gstEnabled && styles.checkboxOn]}>
+                    {gstEnabled && <Check size={14} color="#fff" strokeWidth={3} />}
+                  </View>
+                  <Text style={styles.gstLabel}>Apply GST</Text>
+                </Pressable>
+              </View>
 
-            {billItems.map((item, idx) => {
-              const itemGrossWeight = item.gross_weight * item.quantity;
-              const itemLessWeight = (item.stone_weight + item.other_weight) * item.quantity;
-              const itemNetWeight = item.net_weight * item.quantity;
+              {billItems.map((item, idx) => {
+                const itemGrossWeight = item.gross_weight * item.quantity;
+                const itemLessWeight = (item.stone_weight + item.other_weight) * item.quantity;
+                const itemNetWeight = item.net_weight * item.quantity;
 
-              const vaLine = item.value_added_charges.find((c) => c.name === VA_CHARGE);
-              const stoneLine = item.value_added_charges.find((c) => c.name === STONE_CHARGE);
-              const diamondLines = item.value_added_charges.filter(
-                (c) => isDiamondCharge(c.name) && c.amount > 0
-              );
-              const otherLines = item.value_added_charges.filter(
-                (c) => c.name !== VA_CHARGE && c.name !== STONE_CHARGE && !isDiamondCharge(c.name)
-              );
+                const vaLine = item.value_added_charges.find((c) => c.name === VA_CHARGE);
+                const stoneLine = item.value_added_charges.find((c) => c.name === STONE_CHARGE);
+                const diamondLines = item.value_added_charges.filter(
+                  (c) => isDiamondCharge(c.name) && c.amount > 0
+                );
+                const otherLines = item.value_added_charges.filter(
+                  (c) => c.name !== VA_CHARGE && c.name !== STONE_CHARGE && !isDiamondCharge(c.name)
+                );
 
-              const itemCgst = item.cgst_percentage > 0 ? round2((item.taxable_amount * item.cgst_percentage) / 100) : 0;
-              const itemSgst = item.sgst_percentage > 0 ? round2((item.taxable_amount * item.sgst_percentage) / 100) : 0;
-              const itemIgst =
-                item.cgst_percentage === 0 && item.sgst_percentage === 0 && item.igst_percentage > 0
-                  ? round2((item.taxable_amount * item.igst_percentage) / 100)
-                  : 0;
+                const itemCgst = item.cgst_percentage > 0 ? round2((item.taxable_amount * item.cgst_percentage) / 100) : 0;
+                const itemSgst = item.sgst_percentage > 0 ? round2((item.taxable_amount * item.sgst_percentage) / 100) : 0;
+                const itemIgst =
+                  item.cgst_percentage === 0 && item.sgst_percentage === 0 && item.igst_percentage > 0
+                    ? round2((item.taxable_amount * item.igst_percentage) / 100)
+                    : 0;
 
-              const itemHasTax = itemCgst > 0 || itemSgst > 0 || itemIgst > 0 || item.tax_amount > 0;
+                const itemHasTax = itemCgst > 0 || itemSgst > 0 || itemIgst > 0 || item.tax_amount > 0;
 
-              return (
-                <View key={item.id}>
-                  <Text style={styles.itemSlipName}>
-                    ITEM {idx + 1}: {item.name}
-                    {item.quantity > 1 ? `  ×${item.quantity}` : ''}
-                  </Text>
-                  <View style={styles.dividerThin} />
-
-                  <SlipRow label="Weight" value={`${itemGrossWeight.toFixed(3)} gms`} />
-                  <SlipRow label="Stone/Less(wt)" value={itemLessWeight.toFixed(3)} />
-
-                  <SlipRow label="Nett Weight" value={itemNetWeight.toFixed(3)} />
-                  <SlipRow label="Rate/gm" value={plain(item.metal_rate)} />
-                  {vaLine && (
-                    <SlipRow
-                      label="V.ADNV"
-                      value={
-                        vaLine.calculation_type === 'percentage'
-                          ? `${vaLine.value.toFixed(1)} %`
-                          : plain(vaLine.amount * item.quantity)
-                      }
-                    />
-                  )}
-                  <View style={styles.dividerThin} />
-
-                  {item.making_charge_amount > 0 && (
-                    <SlipRow label="MC" value={plain(item.making_charge_amount)} />
-                  )}
-
-                  {/* Stone name picked in the item sheet (if any) */}
-                  {item.stone_name ? <SlipRow label="Stone Name" value={item.stone_name} /> : null}
-
-                  {stoneLine && (
-                    <SlipRow label="Stone Charges" value={plain(stoneLine.amount * item.quantity)} />
-                  )}
-
-                  {/* Diamond weight (e.g. 0.25 ct) + amount */}
-                  {diamondLines.map((c) => (
-                    <View key={c.id}>
-                      <SlipRow label="Diamond Wt" value={`${diamondWeightText(c.name)} ct`} />
-                      <SlipRow label="Diamond Amt" value={plain(c.amount * item.quantity)} />
-                    </View>
-                  ))}
-
-                  {otherLines.map((c) => (
-                    <SlipRow key={c.id} label={c.name} value={plain(c.amount * item.quantity)} />
-                  ))}
-                  <View style={styles.dividerThin} />
-
-                  {/* Total BEFORE GST */}
-                  {itemHasTax && (
-                    <>
-                      <SlipRow label="Total" value={money(item.taxable_amount)} bold />
-                      <View style={styles.dividerThin} />
-                    </>
-                  )}
-
-                  {itemCgst > 0 && (
-                    <SlipRow label={withRate('CGST', item.cgst_percentage)} value={money(itemCgst)} />
-                  )}
-                  {itemSgst > 0 && (
-                    <SlipRow label={withRate('SGST', item.sgst_percentage)} value={money(itemSgst)} />
-                  )}
-                  {itemIgst > 0 && (
-                    <SlipRow label={withRate('GST', item.igst_percentage)} value={money(itemIgst)} />
-                  )}
-                  {itemCgst === 0 && itemSgst === 0 && itemIgst === 0 && item.tax_amount > 0 && (
-                    <SlipRow label="Tax" value={money(item.tax_amount)} />
-                  )}
-
-                  <SlipRow label="Gross " value={money(item.total_amount)} bold />
-
-                  {idx < items.length - 1 && <View style={styles.divider} />}
-                </View>
-              );
-            })}
-
-            {/* Sum of all NEW items — only when there is more than one item */}
-            {billItems.length > 1 && (
-              <>
-                <View style={styles.divider} />
-                <SlipRow label="NEW TOTAL" value={money(newItemsTotal)} bold />
-              </>
-            )}
-
-            {exchangeItems.length > 0 && (
-              <>
-                <View style={styles.divider} />
-                {exchangeItems.map((e, idx) => (
-                  <View key={e.id}>
+                return (
+                  <View key={item.id}>
                     <Text style={styles.itemSlipName}>
-                      OLD ITEM {idx + 1} : {e.description}
+                      ITEM {idx + 1}: {item.name}
+                      {item.quantity > 1 ? `  ×${item.quantity}` : ''}
                     </Text>
                     <View style={styles.dividerThin} />
 
-                    <SlipRow label="Weight" value={e.gross_weight.toFixed(3)} />
-                    {e.stone_weight > 0 && (
+                    <SlipRow label="Weight" value={`${itemGrossWeight.toFixed(3)} gms`} />
+                    <SlipRow label="Stone/Less(wt)" value={itemLessWeight.toFixed(3)} />
+
+                    <SlipRow label="Nett Weight" value={itemNetWeight.toFixed(3)} />
+                    <SlipRow label="Rate/gm" value={plain(item.metal_rate)} />
+                    {vaLine && (
+                      <SlipRow
+                        label="V.ADNV"
+                        value={
+                          vaLine.calculation_type === 'percentage'
+                            ? `${vaLine.value.toFixed(1)} %`
+                            : plain(vaLine.amount * item.quantity)
+                        }
+                      />
+                    )}
+                    <View style={styles.dividerThin} />
+
+                    {item.making_charge_amount > 0 && (
+                      <SlipRow label="MC" value={plain(item.making_charge_amount)} />
+                    )}
+
+                    {/* Stone name picked in the item sheet (if any) */}
+                    {item.stone_name ? <SlipRow label="Stone Name" value={item.stone_name} /> : null}
+
+                    {stoneLine && (
+                      <SlipRow label="Stone Charges" value={plain(stoneLine.amount * item.quantity)} />
+                    )}
+
+                    {/* Diamond weight (e.g. 0.25 ct) + amount */}
+                    {diamondLines.map((c) => (
+                      <View key={c.id}>
+                        <SlipRow label="Diamond Wt" value={`${diamondWeightText(c.name)} ct`} />
+                        <SlipRow label="Diamond Amt" value={plain(c.amount * item.quantity)} />
+                      </View>
+                    ))}
+
+                    {otherLines.map((c) => (
+                      <SlipRow key={c.id} label={c.name} value={plain(c.amount * item.quantity)} />
+                    ))}
+                    <View style={styles.dividerThin} />
+
+                    {/* Total BEFORE GST */}
+                    {itemHasTax && (
                       <>
-                        <SlipRow label="Dust/Stone" value={e.stone_weight.toFixed(3)} />
-                        <SlipRow label="Gross Weight" value={displayNetWeight(e).toFixed(3)} />
+                        <SlipRow label="Total" value={money(item.taxable_amount)} bold />
+                        <View style={styles.dividerThin} />
                       </>
                     )}
-                    <SlipRow label="Old Percentage" value={`* ${e.old_percent.toFixed(2)}%`} />
-                    <View style={styles.dividerThin} />
 
-                    <SlipRow label="Old Rate/Gm" value={`* ${plain(e.rate_per_gram)}`} />
-                    <View style={styles.dividerThin} />
+                    {itemCgst > 0 && (
+                      <SlipRow label={withRate('CGST', item.cgst_percentage)} value={money(itemCgst)} />
+                    )}
+                    {itemSgst > 0 && (
+                      <SlipRow label={withRate('SGST', item.sgst_percentage)} value={money(itemSgst)} />
+                    )}
+                    {itemIgst > 0 && (
+                      <SlipRow label={withRate('GST', item.igst_percentage)} value={money(itemIgst)} />
+                    )}
+                    {itemCgst === 0 && itemSgst === 0 && itemIgst === 0 && item.tax_amount > 0 && (
+                      <SlipRow label="Tax" value={money(item.tax_amount)} />
+                    )}
 
-                    <SlipRow label="Gross" value={money(e.amount)} bold />
+                    <SlipRow label="Gross " value={money(item.total_amount)} bold />
 
-                    {idx < exchangeItems.length - 1 && <View style={styles.dividerThin} />}
+                    {idx < items.length - 1 && <View style={styles.divider} />}
                   </View>
-                ))}
-                <View style={styles.dividerThin} />
-                <SlipRow label="OLD TOTAL" value={money(exchangeTotal)} bold />
-              </>
-            )}
+                );
+              })}
 
-            <View style={styles.divider} />
+              {/* Sum of all NEW items — only when there is more than one item */}
+              {billItems.length > 1 && (
+                <>
+                  <View style={styles.divider} />
+                  <SlipRow label="NEW TOTAL" value={money(newItemsTotal)} bold />
+                </>
+              )}
 
-            {/* Nett RS = bill amount before any discount.
+              {exchangeItems.length > 0 && (
+                <>
+                  <View style={styles.divider} />
+                  {exchangeItems.map((e, idx) => (
+                    <View key={e.id}>
+                      <Text style={styles.itemSlipName}>
+                        OLD ITEM {idx + 1} : {e.description}
+                      </Text>
+                      <View style={styles.dividerThin} />
+
+                      <SlipRow label="Weight" value={e.gross_weight.toFixed(3)} />
+                      {e.stone_weight > 0 && (
+                        <>
+                          <SlipRow label="Dust/Stone" value={e.stone_weight.toFixed(3)} />
+                          <SlipRow label="Gross Weight" value={displayNetWeight(e).toFixed(3)} />
+                        </>
+                      )}
+                      <SlipRow label="Old Percentage" value={`* ${e.old_percent.toFixed(2)}%`} />
+                      <View style={styles.dividerThin} />
+
+                      <SlipRow label="Old Rate/Gm" value={`* ${plain(e.rate_per_gram)}`} />
+                      <View style={styles.dividerThin} />
+
+                      <SlipRow label="Gross" value={money(e.amount)} bold />
+
+                      {idx < exchangeItems.length - 1 && <View style={styles.dividerThin} />}
+                    </View>
+                  ))}
+                  <View style={styles.dividerThin} />
+                  <SlipRow label="OLD TOTAL" value={money(exchangeTotal)} bold />
+                </>
+              )}
+
+              <View style={styles.divider} />
+
+              {/* Nett RS = bill amount before any discount.
                 Negative = old gold is worth more than the new items (pay the customer) */}
-            <SlipRow
-              label={customerGetsMoney ? 'Nett (C.R)' : 'Nett RS'}
-              value={money(baseNet)}
-              bold
-            />
-
-            {/* Discount (receive) / Adjustment (payout) is worked out automatically
-                from the FINAL AMOUNT. A negative value is shown with a "+". */}
-            {discountValue !== 0 && (
               <SlipRow
-                label={payoutMode ? 'Discount' : 'Discount'}
-                value={discountValue > 0 ? `-${money(discountValue)}` : `+${money(-discountValue)}`}
+                label={customerGetsMoney ? 'Nett (C.R)' : 'Nett RS'}
+                value={money(baseNet)}
                 bold
               />
-            )}
 
-            <View style={styles.divider} />
+              {/* Discount (receive) / Adjustment (payout) is worked out automatically
+                from the FINAL AMOUNT. A negative value is shown with a "+". */}
+              {discountValue !== 0 && (
+                <SlipRow
+                  label={payoutMode ? 'Discount' : 'Discount'}
+                  value={discountValue > 0 ? `-${money(discountValue)}` : `+${money(-discountValue)}`}
+                  bold
+                />
+              )}
 
-            {/* FINAL AMOUNT — type the amount the customer agrees to pay
+              <View style={styles.divider} />
+
+              {/* FINAL AMOUNT — type the amount the customer agrees to pay
                 (or, when the shop pays, the amount paid to the customer).
                 The difference from Nett RS becomes the discount / adjustment. */}
-            {finalEditable ? (
-              <SlipInputRow
-                label={payoutMode ? 'FINAL AMOUNT (PAY)' : 'FINAL AMOUNT'}
-                value={finalFieldShown}
-                placeholder={String(Math.abs(baseNet))}
-                onChangeText={onFinalAmountChange}
-                onFocus={scrollFocusedIntoView}
-              />
-            ) : (
-              <SlipRow label="FINAL AMOUNT" value={money(netFinalAmount)} bold />
-            )}
+              {finalEditable ? (
+                <SlipInputRow
+                  label={payoutMode ? 'FINAL AMOUNT (PAY)' : 'FINAL AMOUNT'}
+                  value={finalFieldShown}
+                  placeholder={String(Math.abs(baseNet))}
+                  onChangeText={onFinalAmountChange}
+                  onFocus={scrollFocusedIntoView}
+                />
+              ) : (
+                <SlipRow label="FINAL AMOUNT" value={money(netFinalAmount)} bold />
+              )}
 
-            {finalTooHigh && (
-              <Text style={styles.warningText}>
-                ⚠ Final amount is more than the bill amount (₹{baseNet.toLocaleString('en-IN')}).
-              </Text>
-            )}
+              {finalTooHigh && (
+                <Text style={styles.warningText}>
+                  ⚠ Final amount is more than the bill amount (₹{baseNet.toLocaleString('en-IN')}).
+                </Text>
+              )}
 
-            {payoutTooHigh && (
-              <Text style={styles.warningText}>
-                ⚠ Amount paid is more than the old gold value (₹{exchangeTotal.toLocaleString('en-IN')}).
-              </Text>
-            )}
+              {payoutTooHigh && (
+                <Text style={styles.warningText}>
+                  ⚠ Amount paid is more than the old gold value (₹{exchangeTotal.toLocaleString('en-IN')}).
+                </Text>
+              )}
 
-            {/* Advance / Chit Fund: two checkboxes in one line, input boxes open below */}
-            {!readOnly && (
+              {/* Advance / Chit Fund: two checkboxes in one line, input boxes open below */}
+              {!readOnly && (
+                <View style={styles.paymentSection}>
+                  <View style={styles.prepaidChecks}>
+                    <Pressable
+                      style={styles.prepaidCheckItem}
+                      hitSlop={8}
+                      onPress={() => {
+                        setAdvanceOn((v) => !v);
+                        if (advanceOn) setAdvanceText('');
+                      }}
+                    >
+                      <View style={[styles.checkbox, advanceOn && styles.checkboxOn]}>
+                        {advanceOn && <Check size={14} color="#fff" strokeWidth={3} />}
+                      </View>
+                      <Text style={styles.gstLabel}>ADVANCE</Text>
+                    </Pressable>
+
+                    <Pressable
+                      style={styles.prepaidCheckItem}
+                      hitSlop={8}
+                      onPress={() => {
+                        setChitOn((v) => !v);
+                        if (chitOn) setChitText('');
+                      }}
+                    >
+                      <View style={[styles.checkbox, chitOn && styles.checkboxOn]}>
+                        {chitOn && <Check size={14} color="#fff" strokeWidth={3} />}
+                      </View>
+                      <Text style={styles.gstLabel}>CHIT FUND</Text>
+                    </Pressable>
+                  </View>
+
+                  {(advanceOn || chitOn) && (
+                    <View style={styles.prepaidInputs}>
+                      <View style={styles.multiCols}>
+                        {advanceOn && (
+                          <View style={styles.multiCol}>
+                            <TextInput
+                              style={[styles.input, styles.multiColInput]}
+                              keyboardType="decimal-pad"
+                              value={advanceText}
+                              onChangeText={setAdvanceText}
+                              placeholder="₹"
+                              placeholderTextColor={colors.textMuted}
+                              onFocus={scrollFocusedIntoView}
+                            />
+                          </View>
+                        )}
+                        {chitOn && (
+                          <View style={styles.multiCol}>
+                            <TextInput
+                              style={[styles.input, styles.multiColInput]}
+                              keyboardType="decimal-pad"
+                              value={chitText}
+                              onChangeText={setChitText}
+                              placeholder="₹"
+                              placeholderTextColor={colors.textMuted}
+                              onFocus={scrollFocusedIntoView}
+                            />
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {/* Deductions + balance */}
+              {prepaidTotal > 0 && (
+                <>
+                  <View style={styles.divider} />
+                  {advance.amount > 0 && (
+                    <>
+                      <SlipRow label="Advance (Order)" value={`-${money(advance.amount)}`} />
+                      <SlipRow label="Payment Mode" value={advance.mode.replace('_', ' ')} />
+                    </>
+                  )}
+                  {advanceExtra > 0 && <SlipRow label="Advance" value={`-${money(advanceExtra)}`} />}
+                  {chitExtra > 0 && <SlipRow label="Chit Fund" value={`-${money(chitExtra)}`} />}
+                  <SlipRow
+                    label={shopPays ? 'BALANCE (C.R)' : 'BALANCE'}
+                    value={money(balanceAfterPrepaid)}
+                    bold
+                  />
+                </>
+              )}
+
+              {/* Payment — radio buttons (same choices for receiving and for paying out) */}
               <View style={styles.paymentSection}>
-                <View style={styles.prepaidChecks}>
-                  <Pressable
-                    style={styles.prepaidCheckItem}
-                    hitSlop={8}
-                    onPress={() => {
-                      setAdvanceOn((v) => !v);
-                      if (advanceOn) setAdvanceText('');
-                    }}
-                  >
-                    <View style={[styles.checkbox, advanceOn && styles.checkboxOn]}>
-                      {advanceOn && <Check size={14} color="#fff" strokeWidth={3} />}
-                    </View>
-                    <Text style={styles.gstLabel}>ADVANCE</Text>
-                  </Pressable>
+                <Text style={styles.label}>
+                  {shopPays ? 'Pay to Customer — Mode' : 'Payment Mode'}
+                </Text>
 
-                  <Pressable
-                    style={styles.prepaidCheckItem}
-                    hitSlop={8}
-                    onPress={() => {
-                      setChitOn((v) => !v);
-                      if (chitOn) setChitText('');
-                    }}
-                  >
-                    <View style={[styles.checkbox, chitOn && styles.checkboxOn]}>
-                      {chitOn && <Check size={14} color="#fff" strokeWidth={3} />}
-                    </View>
-                    <Text style={styles.gstLabel}>CHIT FUND</Text>
-                  </Pressable>
+                <View style={styles.radioWrap}>
+                  {PAY_CHOICES.map((m) => (
+                    <RadioOption
+                      key={m.id}
+                      label={m.label}
+                      selected={paymentChoice === m.id}
+                      onPress={() => selectChoice(m.id)}
+                    />
+                  ))}
                 </View>
 
-                {(advanceOn || chitOn) && (
-                  <View style={styles.prepaidInputs}>
+                {/* ---------- Multi Payment: CASH | CARD | UPI in one line ---------- */}
+                {paymentChoice === 'multi' && (
+                  <View style={styles.subSection}>
                     <View style={styles.multiCols}>
-                      {advanceOn && (
-                        <View style={styles.multiCol}>
+                      {multiRows.map((row) => (
+                        <View key={row.id} style={styles.multiCol}>
+                          <Text style={styles.multiColLabel}>{String(row.mode).toUpperCase()}</Text>
                           <TextInput
                             style={[styles.input, styles.multiColInput]}
                             keyboardType="decimal-pad"
-                            value={advanceText}
-                            onChangeText={setAdvanceText}
+                            value={row.amountText}
+                            onChangeText={(t) => updateMultiAmount(row.id, t)}
                             placeholder="₹"
                             placeholderTextColor={colors.textMuted}
+                            editable={!readOnly}
                             onFocus={scrollFocusedIntoView}
                           />
                         </View>
-                      )}
-                      {chitOn && (
-                        <View style={styles.multiCol}>
-                          <TextInput
-                            style={[styles.input, styles.multiColInput]}
-                            keyboardType="decimal-pad"
-                            value={chitText}
-                            onChangeText={setChitText}
-                            placeholder="₹"
-                            placeholderTextColor={colors.textMuted}
-                            onFocus={scrollFocusedIntoView}
-                          />
-                        </View>
-                      )}
+                      ))}
+                    </View>
+
+                    <View style={{ marginTop: spacing.sm }}>
+                      <Row label={shopPays ? 'Paid out' : 'Received'} value={multiReceived} />
+                      <Row label="Remaining" value={multiRemaining} bold={Math.abs(multiRemaining) > 0.01} />
                     </View>
                   </View>
                 )}
-              </View>
-            )}
 
-            {/* Deductions + balance */}
-            {prepaidTotal > 0 && (
-              <>
-                <View style={styles.divider} />
-                {advance.amount > 0 && (
-                  <>
-                    <SlipRow label="Advance (Order)" value={`-${money(advance.amount)}`} />
-                    <SlipRow label="Payment Mode" value={advance.mode.replace('_', ' ')} />
-                  </>
-                )}
-                {advanceExtra > 0 && <SlipRow label="Advance" value={`-${money(advanceExtra)}`} />}
-                {chitExtra > 0 && <SlipRow label="Chit Fund" value={`-${money(chitExtra)}`} />}
-                <SlipRow
-                  label={shopPays ? 'BALANCE (C.R)' : 'BALANCE'}
-                  value={money(balanceAfterPrepaid)}
-                  bold
-                />
-              </>
-            )}
+                {/* ---------- Part Payment: mode, amount paid, due / pay later ---------- */}
+                {paymentChoice === 'part' && (
+                  <View style={styles.subSection}>
+                    <Text style={styles.subLabel}>Payment mode</Text>
+                    <View style={styles.radioWrap}>
+                      {SIMPLE_MODES.map((m) => (
+                        <RadioOption
+                          key={m.id}
+                          label={m.label}
+                          selected={partMode === m.id}
+                          onPress={() => {
+                            if (readOnly) return;
+                            setPartMode(m.id);
+                          }}
+                        />
+                      ))}
+                    </View>
 
-            {/* Payment — radio buttons (same choices for receiving and for paying out) */}
-            <View style={styles.paymentSection}>
-              <Text style={styles.label}>
-                {shopPays ? 'Pay to Customer — Mode' : 'Payment Mode'}
-              </Text>
-
-              <View style={styles.radioWrap}>
-                {PAY_CHOICES.map((m) => (
-                  <RadioOption
-                    key={m.id}
-                    label={m.label}
-                    selected={paymentChoice === m.id}
-                    onPress={() => selectChoice(m.id)}
-                  />
-                ))}
-              </View>
-
-              {/* ---------- Multi Payment: CASH | CARD | UPI in one line ---------- */}
-              {paymentChoice === 'multi' && (
-                <View style={styles.subSection}>
-                  <View style={styles.multiCols}>
-                    {multiRows.map((row) => (
-                      <View key={row.id} style={styles.multiCol}>
-                        <Text style={styles.multiColLabel}>{String(row.mode).toUpperCase()}</Text>
+                    <View style={styles.partRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.subLabel}>
+                          {shopPays ? 'Paid now (₹)' : 'Amount paid (₹)'}
+                        </Text>
                         <TextInput
-                          style={[styles.input, styles.multiColInput]}
+                          style={styles.input}
                           keyboardType="decimal-pad"
-                          value={row.amountText}
-                          onChangeText={(t) => updateMultiAmount(row.id, t)}
-                          placeholder="₹"
+                          value={partPaidText}
+                          onChangeText={onPartPaidChange}
+                          placeholder="0"
                           placeholderTextColor={colors.textMuted}
                           editable={!readOnly}
                           onFocus={scrollFocusedIntoView}
                         />
                       </View>
-                    ))}
-                  </View>
 
-                  <View style={{ marginTop: spacing.sm }}>
-                    <Row label={shopPays ? 'Paid out' : 'Received'} value={multiReceived} />
-                    <Row label="Remaining" value={multiRemaining} bold={Math.abs(multiRemaining) > 0.01} />
-                  </View>
-                </View>
-              )}
-
-              {/* ---------- Part Payment: mode, amount paid, due / pay later ---------- */}
-              {paymentChoice === 'part' && (
-                <View style={styles.subSection}>
-                  <Text style={styles.subLabel}>Payment mode</Text>
-                  <View style={styles.radioWrap}>
-                    {SIMPLE_MODES.map((m) => (
-                      <RadioOption
-                        key={m.id}
-                        label={m.label}
-                        selected={partMode === m.id}
-                        onPress={() => {
-                          if (readOnly) return;
-                          setPartMode(m.id);
-                        }}
-                      />
-                    ))}
-                  </View>
-
-                  <View style={styles.partRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.subLabel}>
-                        {shopPays ? 'Paid now (₹)' : 'Amount paid (₹)'}
-                      </Text>
-                      <TextInput
-                        style={styles.input}
-                        keyboardType="decimal-pad"
-                        value={partPaidText}
-                        onChangeText={onPartPaidChange}
-                        placeholder="0"
-                        placeholderTextColor={colors.textMuted}
-                        editable={!readOnly}
-                        onFocus={scrollFocusedIntoView}
-                      />
+                      <View style={{ flex: 1, marginLeft: spacing.sm }}>
+                        <Text style={styles.subLabel}>
+                          {shopPays ? 'Pay later (₹)' : 'Due (₹)'}
+                        </Text>
+                        <TextInput
+                          style={styles.input}
+                          keyboardType="decimal-pad"
+                          value={dueFieldValue}
+                          onChangeText={onDueChange}
+                          placeholder="0"
+                          placeholderTextColor={colors.textMuted}
+                          editable={finalEditable}
+                          onFocus={scrollFocusedIntoView}
+                        />
+                      </View>
                     </View>
 
-                    <View style={{ flex: 1, marginLeft: spacing.sm }}>
-                      <Text style={styles.subLabel}>
-                        {shopPays ? 'Pay later (₹)' : 'Due (₹)'}
+                    {partPaid > settleAmount + 0.01 && (
+                      <Text style={styles.warningText}>
+                        ⚠ Amount paid is more than the {shopPays ? 'amount to pay' : 'amount due'} (₹
+                        {settleAmount.toLocaleString('en-IN')}).
                       </Text>
-                      <TextInput
-                        style={styles.input}
-                        keyboardType="decimal-pad"
-                        value={dueFieldValue}
-                        onChangeText={onDueChange}
-                        placeholder="0"
-                        placeholderTextColor={colors.textMuted}
-                        editable={finalEditable}
-                        onFocus={scrollFocusedIntoView}
-                      />
-                    </View>
+                    )}
                   </View>
+                )}
 
-                  {partPaid > settleAmount + 0.01 && (
-                    <Text style={styles.warningText}>
-                      ⚠ Amount paid is more than the {shopPays ? 'amount to pay' : 'amount due'} (₹
-                      {settleAmount.toLocaleString('en-IN')}).
-                    </Text>
-                  )}
-                </View>
-              )}
+                {shopPays && (
+                  <Text style={styles.payoutText}>
+                    Pay ₹{payoutAmount.toLocaleString('en-IN')} to the customer.
+                  </Text>
+                )}
+              </View>
+            </Card>
+          )}
 
-              {shopPays && (
-                <Text style={styles.payoutText}>
-                  Pay ₹{payoutAmount.toLocaleString('en-IN')} to the customer.
-                </Text>
-              )}
-            </View>
-          </Card>
-        )}
-
-        {/* =================================================
+          {/* =================================================
             Bottom buttons
             readOnly (billed)  -> Print Estimate + Share
             otherwise          -> Generate / Save Changes | Print
                                   Share | Hold   (Hold is hidden while editing)
         ================================================= */}
 
-        {readOnly ? (
-          <>
-            <Pressable
-              style={[styles.estimateBtn, printingEstimate && styles.footerBtnDisabled]}
-              onPress={handlePrintEstimate}
-              disabled={printingEstimate}
-            >
-              <Text style={styles.estimateBtnText}>
-                {printingEstimate ? 'Preparing…' : 'Print Estimate'}
-              </Text>
-            </Pressable>
-
-            {shareEstimateButton}
-          </>
-        ) : (
-          <View style={styles.gridWrap}>
-            {/* Row 1: Generate (or Save Changes) | Print */}
-            <View style={styles.gridRow}>
+          {readOnly ? (
+            <>
               <Pressable
-                style={[
-                  styles.gridBtn,
-                  styles.gridBtnPrimary,
-                  (saving || items.length === 0) && styles.footerBtnDisabled,
-                ]}
-                onPress={handleGenerate}
-                disabled={saving || items.length === 0}
-              >
-                <Text style={[styles.gridBtnText, styles.gridBtnTextPrimary]}>
-                  {saving ? 'Saving…' : editId ? 'Save Changes' : 'Generate'}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={[styles.gridBtn, (printingEstimate || items.length === 0) && styles.footerBtnDisabled]}
+                style={[styles.estimateBtn, printingEstimate && styles.footerBtnDisabled]}
                 onPress={handlePrintEstimate}
-                disabled={printingEstimate || items.length === 0}
+                disabled={printingEstimate}
               >
-                <Text style={styles.gridBtnText}>
-                  {printingEstimate ? 'Preparing…' : 'Print'}
-                </Text>
-              </Pressable>
-            </View>
-
-            {/* Row 2: Share | Hold (no Hold while editing an existing invoice) */}
-            <View style={styles.gridRow}>
-              <Pressable
-                style={[styles.gridBtn, (sharingEstimate || items.length === 0) && styles.footerBtnDisabled]}
-                onPress={handleShareEstimate}
-                disabled={sharingEstimate || items.length === 0}
-              >
-                <Text style={styles.gridBtnText}>
-                  {sharingEstimate ? 'Preparing…' : 'Share'}
+                <Text style={styles.estimateBtnText}>
+                  {printingEstimate ? 'Preparing…' : 'Print Estimate'}
                 </Text>
               </Pressable>
 
-              {!editId && (
+              {shareEstimateButton}
+            </>
+          ) : (
+            <View style={styles.gridWrap}>
+              {/* Row 1: Generate (or Save Changes) | Print */}
+              <View style={styles.gridRow}>
                 <Pressable
-                  style={[styles.gridBtn, items.length === 0 && styles.footerBtnDisabled]}
-                  onPress={handleHoldEstimate}
-                  disabled={items.length === 0}
+                  style={[
+                    styles.gridBtn,
+                    styles.gridBtnPrimary,
+                    (saving || items.length === 0) && styles.footerBtnDisabled,
+                  ]}
+                  onPress={handleGenerate}
+                  disabled={saving || items.length === 0}
                 >
-                  <Text style={styles.gridBtnText}>Hold</Text>
+                  <Text style={[styles.gridBtnText, styles.gridBtnTextPrimary]}>
+                    {saving ? 'Saving…' : editId ? 'Save Changes' : 'Generate'}
+                  </Text>
                 </Pressable>
-              )}
+
+                <Pressable
+                  style={[styles.gridBtn, (printingEstimate || items.length === 0) && styles.footerBtnDisabled]}
+                  onPress={handlePrintEstimate}
+                  disabled={printingEstimate || items.length === 0}
+                >
+                  <Text style={styles.gridBtnText}>
+                    {printingEstimate ? 'Preparing…' : 'Print'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Row 2: Share | Hold (no Hold while editing an existing invoice) */}
+              <View style={styles.gridRow}>
+                <Pressable
+                  style={[styles.gridBtn, (sharingEstimate || items.length === 0) && styles.footerBtnDisabled]}
+                  onPress={handleShareEstimate}
+                  disabled={sharingEstimate || items.length === 0}
+                >
+                  <Text style={styles.gridBtnText}>
+                    {sharingEstimate ? 'Preparing…' : 'Share'}
+                  </Text>
+                </Pressable>
+
+                {!editId && (
+                  <Pressable
+                    style={[styles.gridBtn, items.length === 0 && styles.footerBtnDisabled]}
+                    onPress={handleHoldEstimate}
+                    disabled={items.length === 0}
+                  >
+                    <Text style={styles.gridBtnText}>Hold</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
-          </View>
-        )}
-      </ScrollView>
+          )}
+        </ScrollView>
 
 
-      {/* ===================================================
+        {/* ===================================================
           Barcode Scanner
       =================================================== */}
 
-      <BarcodeScannerModal
-        visible={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onScanned={handleScanned}
-      />
+        <BarcodeScannerModal
+          visible={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onScanned={handleScanned}
+        />
 
 
-      {/* ===================================================
+        {/* ===================================================
           Jewelry Item Sheet
       =================================================== */}
 
-      <JewelryItemSheet
-        visible={sheetOpen}
-        initial={editingItem}
-        billGstEnabled={gstEnabled}
-        metals={metals}
-        purities={purities}
-        categories={categories}
-        taxSettings={taxSettings}
-        vaChargeTypes={vaChargeTypes}
-        onClose={() => {
-          setSheetOpen(false);
-          setEditingItem(null);
-        }}
-        onSave={handleItemSave}
-        onSaveAndNext={handleItemSaveAndNext}
-      />
+        <JewelryItemSheet
+          visible={sheetOpen}
+          initial={editingItem}
+          billGstEnabled={gstEnabled}
+          metals={metals}
+          purities={purities}
+          categories={categories}
+          taxSettings={taxSettings}
+          vaChargeTypes={vaChargeTypes}
+          onClose={() => {
+            setSheetOpen(false);
+            setEditingItem(null);
+          }}
+          onSave={handleItemSave}
+          onSaveAndNext={handleItemSaveAndNext}
+        />
 
 
-      {/* ===================================================
+        {/* ===================================================
           Validation error
       =================================================== */}
 
-      <ErrorModal
-        visible={!!errorMessage}
-        title={errorTitle}
-        message={errorMessage}
-        onClose={() => {
-          setErrorMessage(null);
-          const cb = afterErrorRef.current;
-          afterErrorRef.current = null;
-          cb?.();
-        }}
-      />
+        <ErrorModal
+          visible={!!errorMessage}
+          title={errorTitle}
+          message={errorMessage}
+          onClose={() => {
+            setErrorMessage(null);
+            const cb = afterErrorRef.current;
+            afterErrorRef.current = null;
+            cb?.();
+          }}
+        />
 
-      <ConfirmModal
-        visible={confirmGenerateOpen}
-        title={editId ? 'Save changes?' : 'Generate final bill?'}
-        message={editId ? 'This will permanently overwrite the saved invoice.' : 'This will save the invoice.'}
-        confirmText={editId ? 'Save' : 'Generate'}
-        cancelText="Cancel"
-        onCancel={() => setConfirmGenerateOpen(false)}
-        onConfirm={() => {
-          setConfirmGenerateOpen(false);
-          handleSaveInvoice();
-        }}
-      />
+        <ConfirmModal
+          visible={confirmGenerateOpen}
+          title={editId ? 'Save changes?' : 'Generate final bill?'}
+          message={editId ? 'This will permanently overwrite the saved invoice.' : 'This will save the invoice.'}
+          confirmText={editId ? 'Save' : 'Generate'}
+          cancelText="Cancel"
+          onCancel={() => setConfirmGenerateOpen(false)}
+          onConfirm={() => {
+            setConfirmGenerateOpen(false);
+            handleSaveInvoice();
+          }}
+        />
 
-      <ConfirmModal
-        visible={heldNoticeOpen}
-        variant="success"
-        title="Estimate held"
-        message={'Saved for 4 hours. Find it under "Held Bills" on the Invoices page.'}
-        confirmText="OK"
-        cancelText={null}
-        onCancel={() => setHeldNoticeOpen(false)}
-        onConfirm={() => setHeldNoticeOpen(false)}
-      />
-    </View>
-  );
-}
-
-
-
-// ===========================================================
-// Reusable Row Components
-// ===========================================================
-
-function Row({
-  label,
-  value,
-  bold,
-  rate,
-}: {
-  label: string;
-  value: number;
-  bold?: boolean;
-  rate?: number | null;
-}) {
-  const sign = value < 0 ? '-' : '';
-  const rateSuffix = rate != null && rate > 0 ? ` (${Number(rate.toFixed(2))}%)` : '';
-  return (
-    <View style={styles.row}>
-      <Text style={[styles.rowLabel, bold && styles.rowBold]}>{label}{rateSuffix}</Text>
-      <Text style={[styles.rowValue, bold && styles.rowBold]}>
-        {sign}₹{Math.abs(value).toLocaleString('en-IN')}
-      </Text>
-    </View>
-  );
-}
-
-function SlipRow({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
-  return (
-    <View style={styles.slipRow}>
-      <Text style={[styles.slipLabel, bold && styles.rowBold]}>{label}</Text>
-      <Text style={[styles.slipColon, bold && styles.rowBold]}>:</Text>
-      <Text style={[styles.slipValue, bold && styles.rowBold]}>{value}</Text>
-    </View>
-  );
-}
-
-// Same layout as SlipRow, but the value column is a typeable box.
-function SlipInputRow({
-  label,
-  value,
-  placeholder,
-  onChangeText,
-  onFocus,
-}: {
-  label: string;
-  value: string;
-  placeholder?: string;
-  onChangeText: (text: string) => void;
-  onFocus?: () => void;
-}) {
-  return (
-    <View style={[styles.slipRow, { alignItems: 'center' }]}>
-      <Text style={[styles.slipLabel, styles.rowBold]}>{label}</Text>
-      <Text style={[styles.slipColon, styles.rowBold]}>:</Text>
-      <View style={{ flex: 1 }}>
-        <TextInput
-          style={styles.slipInput}
-          keyboardType="decimal-pad"
-          value={value}
-          onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor={colors.textMuted}
-          onFocus={onFocus}
+        <ConfirmModal
+          visible={heldNoticeOpen}
+          variant="success"
+          title="Estimate held"
+          message={'Saved for 4 hours. Find it under "Held Bills" on the Invoices page.'}
+          confirmText="OK"
+          cancelText={null}
+          onCancel={() => setHeldNoticeOpen(false)}
+          onConfirm={() => setHeldNoticeOpen(false)}
         />
       </View>
-    </View>
-  );
-}
+    );
+  }
 
-// Small radio button (no background) used for every payment option.
-function RadioOption({
-  label,
-  selected,
-  onPress,
-}: {
-  label: string;
-  selected: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable style={styles.radioItem} onPress={onPress} hitSlop={6}>
-      <View style={[styles.radioOuter, selected && styles.radioOuterOn]}>
-        {selected && <View style={styles.radioInner} />}
+
+
+  // ===========================================================
+  // Reusable Row Components
+  // ===========================================================
+
+  function Row({
+    label,
+    value,
+    bold,
+    rate,
+  }: {
+    label: string;
+    value: number;
+    bold?: boolean;
+    rate?: number | null;
+  }) {
+    const sign = value < 0 ? '-' : '';
+    const rateSuffix = rate != null && rate > 0 ? ` (${Number(rate.toFixed(2))}%)` : '';
+    return (
+      <View style={styles.row}>
+        <Text style={[styles.rowLabel, bold && styles.rowBold]}>{label}{rateSuffix}</Text>
+        <Text style={[styles.rowValue, bold && styles.rowBold]}>
+          {sign}₹{Math.abs(value).toLocaleString('en-IN')}
+        </Text>
       </View>
-      <Text style={styles.radioLabel}>{label}</Text>
-    </Pressable>
-  );
-}
+    );
+  }
+
+  function SlipRow({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
+    return (
+      <View style={styles.slipRow}>
+        <Text style={[styles.slipLabel, bold && styles.rowBold]}>{label}</Text>
+        <Text style={[styles.slipColon, bold && styles.rowBold]}>:</Text>
+        <Text style={[styles.slipValue, bold && styles.rowBold]}>{value}</Text>
+      </View>
+    );
+  }
+
+  // Same layout as SlipRow, but the value column is a typeable box.
+  function SlipInputRow({
+    label,
+    value,
+    placeholder,
+    onChangeText,
+    onFocus,
+  }: {
+    label: string;
+    value: string;
+    placeholder?: string;
+    onChangeText: (text: string) => void;
+    onFocus?: () => void;
+  }) {
+    return (
+      <View style={[styles.slipRow, { alignItems: 'center' }]}>
+        <Text style={[styles.slipLabel, styles.rowBold]}>{label}</Text>
+        <Text style={[styles.slipColon, styles.rowBold]}>:</Text>
+        <View style={{ flex: 1 }}>
+          <TextInput
+            style={styles.slipInput}
+            keyboardType="decimal-pad"
+            value={value}
+            onChangeText={onChangeText}
+            placeholder={placeholder}
+            placeholderTextColor={colors.textMuted}
+            onFocus={onFocus}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  // Small radio button (no background) used for every payment option.
+  function RadioOption({
+    label,
+    selected,
+    onPress,
+  }: {
+    label: string;
+    selected: boolean;
+    onPress: () => void;
+  }) {
+    return (
+      <Pressable style={styles.radioItem} onPress={onPress} hitSlop={6}>
+        <View style={[styles.radioOuter, selected && styles.radioOuterOn]}>
+          {selected && <View style={styles.radioInner} />}
+        </View>
+        <Text style={styles.radioLabel}>{label}</Text>
+      </Pressable>
+    );
+  }
 
 
-// ===========================================================
-// Styles
-// ===========================================================
+  // ===========================================================
+  // Styles
+  // ===========================================================
 
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
-  input: { borderWidth: 1, borderColor: colors.border, borderRadius: radius?.md ?? 10, paddingHorizontal: spacing.md, paddingVertical: 12, fontSize: 15, color: colors.textPrimary, marginBottom: spacing.md, backgroundColor: colors.surface },
-  remarkInput: { minHeight: 56 },
-  label: { fontSize: 13, color: colors.textMuted, marginBottom: 6 },
-  subLabel: { fontSize: 13, color: colors.textMuted, marginBottom: 6 },
-  warningText: { fontSize: 12, color: '#B00020', marginTop: 10, marginBottom: spacing.md },
-  hintText: { fontSize: 11, color: colors.textMuted, marginTop: 2, marginBottom: spacing.sm, textAlign: 'center' },
-  payoutText: { fontSize: 13, fontWeight: '600', color: '#137333', marginTop: 10, marginBottom: spacing.md },
-  divider: { height: 1, backgroundColor: colors.border, marginVertical: spacing.md },
-  dividerThin: { height: 1, backgroundColor: colors.border, marginVertical: 6 },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.md },
-  emptyText: { fontSize: 13, color: colors.textMuted, textAlign: 'center', padding: spacing.lg },
-  linkRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: spacing.md },
-  linkBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  linkText: { color: colors.primary, fontWeight: '700', fontSize: 15 },
-  estimateBtn: { backgroundColor: colors.primary, borderRadius: radius?.md ?? 10, paddingVertical: 14, alignItems: 'center', marginTop: spacing.xxl },
-  estimateBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  printEstimateBtn: { backgroundColor: colors.surface, borderWidth: 1.5, borderColor: colors.primary, borderRadius: radius?.md ?? 10, paddingVertical: 14, alignItems: 'center', marginTop: spacing.sm },
-  printEstimateBtnText: { color: colors.primary, fontWeight: '700', fontSize: 15 },
-  footerBtnDisabled: { opacity: 0.5 },
-  estimateBanner: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#FFF4E5', borderRadius: 8, padding: spacing.sm, marginTop: spacing.xxl },
-  estimateBannerText: { fontSize: 12, fontWeight: '700', color: '#8A5300' },
-  editLink: { fontSize: 12, color: colors.primary, fontWeight: '600' },
-  totalsHeader: { fontSize: 15, fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.sm },
-  itemSlipName: { fontSize: 14, fontWeight: '800', color: colors.primary, marginBottom: 4, marginTop: 4 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
-  rowLabel: { color: colors.textSecondary, fontSize: 14 },
-  rowValue: { color: colors.textPrimary, fontSize: 14 },
-  rowBold: { fontWeight: '800', fontSize: 16 },
-  slipRow: { flexDirection: 'row', paddingVertical: 4 },
-  slipLabel: { flex: 1, textAlign: 'right', color: colors.textSecondary, fontSize: 14 },
-  slipColon: { width: 20, textAlign: 'center', color: colors.textSecondary, fontSize: 14 },
-  slipValue: { flex: 1, color: colors.textPrimary, fontSize: 14, fontVariant: ['tabular-nums'] },
-  slipInput: {
-    borderWidth: 1.5,
-    borderColor: colors.primary,
-    borderRadius: radius?.md ?? 10,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 8,
-    fontSize: 17,
-    fontWeight: '800',
-    color: colors.textPrimary,
-    backgroundColor: colors.surface,
-    fontVariant: ['tabular-nums'],
-  },
-  paymentSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border },
+  const styles = StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.background },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
+    input: { borderWidth: 1, borderColor: colors.border, borderRadius: radius?.md ?? 10, paddingHorizontal: spacing.md, paddingVertical: 12, fontSize: 15, color: colors.textPrimary, marginBottom: spacing.md, backgroundColor: colors.surface },
+    remarkInput: { minHeight: 56 },
+    label: { fontSize: 13, color: colors.textMuted, marginBottom: 6 },
+    subLabel: { fontSize: 13, color: colors.textMuted, marginBottom: 6 },
+    warningText: { fontSize: 12, color: '#B00020', marginTop: 10, marginBottom: spacing.md },
+    hintText: { fontSize: 11, color: colors.textMuted, marginTop: 2, marginBottom: spacing.sm, textAlign: 'center' },
+    payoutText: { fontSize: 13, fontWeight: '600', color: '#137333', marginTop: 10, marginBottom: spacing.md },
+    divider: { height: 1, backgroundColor: colors.border, marginVertical: spacing.md },
+    dividerThin: { height: 1, backgroundColor: colors.border, marginVertical: 6 },
+    sectionTitle: { fontSize: 16, fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.md },
+    emptyText: { fontSize: 13, color: colors.textMuted, textAlign: 'center', padding: spacing.lg },
+    linkRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: spacing.md },
+    linkBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    linkText: { color: colors.primary, fontWeight: '700', fontSize: 15 },
+    estimateBtn: { backgroundColor: colors.primary, borderRadius: radius?.md ?? 10, paddingVertical: 14, alignItems: 'center', marginTop: spacing.xxl },
+    estimateBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+    printEstimateBtn: { backgroundColor: colors.surface, borderWidth: 1.5, borderColor: colors.primary, borderRadius: radius?.md ?? 10, paddingVertical: 14, alignItems: 'center', marginTop: spacing.sm },
+    printEstimateBtnText: { color: colors.primary, fontWeight: '700', fontSize: 15 },
+    footerBtnDisabled: { opacity: 0.5 },
+    estimateBanner: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#FFF4E5', borderRadius: 8, padding: spacing.sm, marginTop: spacing.xxl },
+    estimateBannerText: { fontSize: 12, fontWeight: '700', color: '#8A5300' },
+    editLink: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+    totalsHeader: { fontSize: 15, fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.sm },
+    itemSlipName: { fontSize: 14, fontWeight: '800', color: colors.primary, marginBottom: 4, marginTop: 4 },
+    row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
+    rowLabel: { color: colors.textSecondary, fontSize: 14 },
+    rowValue: { color: colors.textPrimary, fontSize: 14 },
+    rowBold: { fontWeight: '800', fontSize: 16 },
+    slipRow: { flexDirection: 'row', paddingVertical: 4 },
+    slipLabel: { flex: 1, textAlign: 'right', color: colors.textSecondary, fontSize: 14 },
+    slipColon: { width: 20, textAlign: 'center', color: colors.textSecondary, fontSize: 14 },
+    slipValue: { flex: 1, color: colors.textPrimary, fontSize: 14, fontVariant: ['tabular-nums'] },
+    slipInput: {
+      borderWidth: 1.5,
+      borderColor: colors.primary,
+      borderRadius: radius?.md ?? 10,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 8,
+      fontSize: 17,
+      fontWeight: '800',
+      color: colors.textPrimary,
+      backgroundColor: colors.surface,
+      fontVariant: ['tabular-nums'],
+    },
+    paymentSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border },
 
-  // Payment radio buttons (small, no background)
-  radioWrap: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 20, rowGap: 14, marginTop: 2 },
-  radioItem: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  radioOuter: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
-  radioOuterOn: { borderColor: colors.primary },
-  radioInner: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
-  radioLabel: { fontSize: 14, color: colors.textPrimary },
+    // Payment radio buttons (small, no background)
+    radioWrap: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 20, rowGap: 14, marginTop: 2 },
+    radioItem: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    radioOuter: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+    radioOuterOn: { borderColor: colors.primary },
+    radioInner: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
+    radioLabel: { fontSize: 14, color: colors.textPrimary },
 
-  // Multi Payment / Part Payment blocks
-  subSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border },
-  multiCols: { flexDirection: 'row', gap: spacing.sm },
-  multiCol: { flex: 1 },
-  multiColLabel: { fontSize: 13, fontWeight: '600', color: colors.textMuted, marginBottom: 6, textAlign: 'center' },
-  multiColInput: { marginBottom: 0, paddingHorizontal: spacing.sm, textAlign: 'center' },
-  partRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: spacing.md },
+    // Multi Payment / Part Payment blocks
+    subSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border },
+    multiCols: { flexDirection: 'row', gap: spacing.sm },
+    multiCol: { flex: 1 },
+    multiColLabel: { fontSize: 13, fontWeight: '600', color: colors.textMuted, marginBottom: 6, textAlign: 'center' },
+    multiColInput: { marginBottom: 0, paddingHorizontal: spacing.sm, textAlign: 'center' },
+    partRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: spacing.md },
 
-  splitRow: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: spacing.sm },
-  removeSplitBtn: { marginLeft: spacing.sm, marginBottom: 12, padding: 4 },
-  footer: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: colors.background, padding: spacing.lg, borderTopWidth: 1, borderTopColor: colors.border },
-  orderBanner: {
-    backgroundColor: '#EFF6FF',
-    borderWidth: 1,
-    borderColor: '#BFDBFE',
-    borderRadius: radius?.md ?? 10,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-  },
-  orderBannerTitle: { fontSize: 13, fontWeight: '700', color: '#1D4ED8' },
-  orderBannerText: { fontSize: 12, color: '#1E3A8A', marginTop: 4 },
+    splitRow: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: spacing.sm },
+    removeSplitBtn: { marginLeft: spacing.sm, marginBottom: 12, padding: 4 },
+    footer: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: colors.background, padding: spacing.lg, borderTopWidth: 1, borderTopColor: colors.border },
+    orderBanner: {
+      backgroundColor: '#EFF6FF',
+      borderWidth: 1,
+      borderColor: '#BFDBFE',
+      borderRadius: radius?.md ?? 10,
+      padding: spacing.md,
+      marginBottom: spacing.md,
+    },
+    orderBannerTitle: { fontSize: 13, fontWeight: '700', color: '#1D4ED8' },
+    orderBannerText: { fontSize: 12, color: '#1E3A8A', marginTop: 4 },
 
-  // Customer autocomplete
-  suggestBox: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius?.md ?? 10,
-    backgroundColor: colors.surface,
-    marginTop: -spacing.sm,
-    marginBottom: spacing.md,
-    overflow: 'hidden',
-  },
-  suggestRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  suggestName: { fontSize: 14, fontWeight: '600', color: colors.textPrimary },
-  suggestPhone: { fontSize: 14, color: colors.textMuted },
-  matchedText: { fontSize: 12, color: '#137333', marginTop: -spacing.sm, marginBottom: spacing.md },
+    // Customer autocomplete
+    suggestBox: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius?.md ?? 10,
+      backgroundColor: colors.surface,
+      marginTop: -spacing.sm,
+      marginBottom: spacing.md,
+      overflow: 'hidden',
+    },
+    suggestRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing.md,
+      paddingVertical: 12,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+    },
+    suggestName: { fontSize: 14, fontWeight: '600', color: colors.textPrimary },
+    suggestPhone: { fontSize: 14, color: colors.textMuted },
+    matchedText: { fontSize: 12, color: '#137333', marginTop: -spacing.sm, marginBottom: spacing.md },
 
-  // Billed (read-only) banner
-  billedBanner: { backgroundColor: '#E6F4EA', borderWidth: 1, borderColor: '#CEEAD6', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
-  billedBannerTitle: { fontSize: 14, fontWeight: '800', color: '#137333' },
-  billedBannerText: { fontSize: 12, color: '#137333', marginTop: 4 },
+    // Billed (read-only) banner
+    billedBanner: { backgroundColor: '#E6F4EA', borderWidth: 1, borderColor: '#CEEAD6', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
+    billedBannerTitle: { fontSize: 14, fontWeight: '800', color: '#137333' },
+    billedBannerText: { fontSize: 12, color: '#137333', marginTop: 4 },
 
-  // Editing (invoice already generated) banner
-  editBanner: { backgroundColor: '#FFF4E5', borderWidth: 1, borderColor: '#F5C27A', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
-  editBannerTitle: { fontSize: 14, fontWeight: '800', color: '#8A5300' },
-  editBannerText: { fontSize: 12, color: '#8A5300', marginTop: 4 },
+    // Editing (invoice already generated) banner
+    editBanner: { backgroundColor: '#FFF4E5', borderWidth: 1, borderColor: '#F5C27A', borderRadius: radius?.md ?? 10, padding: spacing.md, marginBottom: spacing.md },
+    editBannerTitle: { fontSize: 14, fontWeight: '800', color: '#8A5300' },
+    editBannerText: { fontSize: 12, color: '#8A5300', marginTop: 4 },
 
-  // Receipt Preview header + Apply GST checkbox
-  previewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
-  gstToggle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  gstToggleLocked: { opacity: 0.55 },
-  checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
-  gstLabel: { fontSize: 14, fontWeight: '600', color: colors.textPrimary },
-  gridWrap: { marginTop: spacing.xxl, gap: spacing.sm },
-  gridRow: { flexDirection: 'row', gap: spacing.sm },
-  gridBtn: {
-    flex: 1,
-    minHeight: 52,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1.5,
-    borderColor: colors.primary,
-    borderRadius: radius?.md ?? 10,
-  },
-  gridBtnPrimary: { backgroundColor: colors.primary },
-  gridBtnText: { color: colors.primary, fontWeight: '700', fontSize: 14, textAlign: 'center' },
-  gridBtnTextPrimary: { color: '#fff' },
+    // Receipt Preview header + Apply GST checkbox
+    previewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
+    gstToggle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    gstToggleLocked: { opacity: 0.55 },
+    checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+    checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+    gstLabel: { fontSize: 14, fontWeight: '600', color: colors.textPrimary },
+    gridWrap: { marginTop: spacing.xxl, gap: spacing.sm },
+    gridRow: { flexDirection: 'row', gap: spacing.sm },
+    gridBtn: {
+      flex: 1,
+      minHeight: 52,
+      paddingVertical: 12,
+      paddingHorizontal: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderWidth: 1.5,
+      borderColor: colors.primary,
+      borderRadius: radius?.md ?? 10,
+    },
+    gridBtnPrimary: { backgroundColor: colors.primary },
+    gridBtnText: { color: colors.primary, fontWeight: '700', fontSize: 14, textAlign: 'center' },
+    gridBtnTextPrimary: { color: '#fff' },
 
-  // Per-item LOC / Remark
-  itemRemarkWrap: {
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  itemRemarkInput: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius?.md ?? 10,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: colors.textPrimary,
-    backgroundColor: colors.surface,
-    marginTop: spacing.sm,
-  },
-  prepaidCheckRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 8 },
-  prepaidChecks: { flexDirection: 'row', alignItems: 'center', columnGap: 32 },
-  prepaidCheckItem: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  prepaidInputs: { marginTop: spacing.md },
-});
+    // Per-item LOC / Remark
+    itemRemarkWrap: {
+      paddingHorizontal: spacing.md,
+      paddingBottom: spacing.md,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+    },
+    itemRemarkInput: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius?.md ?? 10,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 10,
+      fontSize: 14,
+      color: colors.textPrimary,
+      backgroundColor: colors.surface,
+      marginTop: spacing.sm,
+    },
+    prepaidCheckRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 8 },
+    prepaidChecks: { flexDirection: 'row', alignItems: 'center', columnGap: 32 },
+    prepaidCheckItem: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    prepaidInputs: { marginTop: spacing.md },
+  });

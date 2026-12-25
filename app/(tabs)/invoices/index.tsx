@@ -1,6 +1,6 @@
 //app\(tabs)\invoices\index.tsx
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -123,6 +123,89 @@ function getStatusBadgeStyle(status: string) {
       return { bg: '#FEF7E0', text: '#B06000', border: '#FEEFC3' };
   }
 }
+
+const Separator = () => <View style={{ height: 12 }} />;
+
+type InvoiceRowProps = {
+  item: InvoiceListItem;
+  selectMode: boolean;
+  isSelected: boolean;
+  onPress: (id: string, e?: any) => void;
+  onLongPress: (id: string) => void;
+};
+
+const InvoiceRow = memo(function InvoiceRow({
+  item, selectMode, isSelected, onPress, onLongPress,
+}: InvoiceRowProps) {
+  const badgeTheme = getBadgeColors(item.invoice_number || item.id);
+  const statusTheme = getStatusBadgeStyle(item.payment_status);
+  const isWalkIn = item.customer_name?.toLowerCase().includes('walk-in');
+  const Icon = isWalkIn ? Footprints : FileText;
+
+  return (
+    <Pressable
+      nativeID={`row-${item.id}`}
+      style={[
+        styles.invoiceCard,
+        selectMode && isSelected && styles.invoiceCardSelected,
+        Platform.OS === 'web' && ({ userSelect: 'none' } as any),
+      ]}
+      delayLongPress={250}
+      onPress={(e) => onPress(item.id, e)}
+      onLongPress={() => onLongPress(item.id)}
+    >
+      {selectMode && (
+        <View style={[styles.checkbox, { marginRight: 12 }, isSelected && styles.checkboxOn]}>
+          {isSelected && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
+        </View>
+      )}
+
+      <View style={[styles.iconBox, { backgroundColor: badgeTheme.bg }]}>
+        <Icon size={16} color={badgeTheme.icon} />
+      </View>
+
+      <View style={styles.infoCol}>
+        <View style={styles.numberRow}>
+          <Text style={[styles.invoiceNumber, { flexShrink: 1 }]} numberOfLines={1}>
+            {item.invoice_number}
+          </Text>
+          {item.is_edited && (
+            <View style={styles.editedBadge}>
+              <Text style={styles.editedBadgeText}>EDITED</Text>
+            </View>
+          )}
+        </View>
+        <View style={styles.metaRowInline}>
+          <View style={styles.metaItem}>
+            <CalendarDays size={13} color="#94A3B8" />
+            <Text style={styles.metaText}>{formatInvoiceDate(item.invoice_date)}</Text>
+          </View>
+        </View>
+      </View>
+
+      <View style={styles.rightCol}>
+        <Text style={styles.amountText}>
+          {item.paid_amount === undefined ? '—' : money(item.paid_amount)}
+        </Text>
+        <View
+          style={[
+            styles.statusPill,
+            { backgroundColor: statusTheme.bg, borderColor: statusTheme.border },
+          ]}
+        >
+          {item.payment_status?.toLowerCase() === 'paid' && (
+            <Check size={11} color={statusTheme.text} strokeWidth={3} />
+          )}
+          <Text style={[styles.statusText, { color: statusTheme.text }]}>
+            {item.payment_status}
+          </Text>
+        </View>
+      </View>
+
+      {!selectMode && <ChevronRight size={18} color="#94A3B8" style={styles.chevron} />}
+    </Pressable>
+  );
+});
 
 export default function InvoiceListScreen() {
   // Today's date. Refreshed whenever the screen gains focus, so if the app
@@ -423,6 +506,110 @@ export default function InvoiceListScreen() {
     setSelectedIds(allSelected ? new Set() : new Set(selectableIds));
   };
 
+  // ---------------------------------------------------------
+  // Long press + Shift selection (admin only)
+  // ---------------------------------------------------------
+  const anchorIdRef = useRef<string | null>(null); // where the range starts
+  const cursorIdRef = useRef<string | null>(null); // where it currently ends
+  const shiftRef = useRef(false);
+
+  function idsBetween(a: string, b: string) {
+    const i = selectableIds.indexOf(a);
+    const j = selectableIds.indexOf(b);
+    if (i === -1 || j === -1) return [b];
+    return selectableIds.slice(Math.min(i, j), Math.max(i, j) + 1);
+  }
+
+  function extendTo(targetId: string) {
+    const saved = anchorIdRef.current;
+    const valid = selectMode && !!saved && selectableIds.includes(saved);
+    const anchor = valid ? saved! : targetId;
+    const oldRange =
+      valid && cursorIdRef.current ? idsBetween(anchor, cursorIdRef.current) : [];
+    const newRange = idsBetween(anchor, targetId);
+
+    anchorIdRef.current = anchor;
+    cursorIdRef.current = targetId;
+    setSelectMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      oldRange.forEach((id) => next.delete(id));
+      newRange.forEach((id) => next.add(id));
+      return next;
+    });
+  }
+
+  function handleRowPress(id: string, open: () => void, e?: any) {
+    if (isAdmin && Platform.OS === 'web' && (shiftRef.current || e?.nativeEvent?.shiftKey)) {
+      extendTo(id);
+    } else if (selectMode) {
+      anchorIdRef.current = id;
+      cursorIdRef.current = id;
+      toggleSelect(id);
+    } else {
+      open();
+    }
+  }
+
+  // Stable functions, so memoized rows don't re-render needlessly
+  const pressRef = useRef<(id: string, e?: any) => void>(() => { });
+  pressRef.current = (id, e) =>
+    handleRowPress(id, () => router.push(`/invoices/${id}`), e);
+
+  const longPressRef = useRef<(id: string) => void>(() => { });
+  longPressRef.current = handleRowLongPress;
+
+  const onRowPress = useCallback((id: string, e?: any) => pressRef.current(id, e), []);
+  const onRowLongPress = useCallback((id: string) => longPressRef.current(id), []);
+
+  function handleRowLongPress(id: string) {
+    if (!isAdmin || selectMode) return;
+    anchorIdRef.current = id;
+    cursorIdRef.current = id;
+    setSelectMode(true);
+    setSelectedIds(new Set([id]));
+  }
+
+  // Shift + Up / Down arrows
+  const keyHandlerRef = useRef<(e: any) => void>(() => { });
+  keyHandlerRef.current = (e: any) => {
+    if (!isAdmin || !e.shiftKey || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (['INPUT', 'TEXTAREA'].includes(e.target?.tagName) || !selectableIds.length) return;
+    e.preventDefault();
+
+    const current = selectMode ? selectableIds.indexOf(cursorIdRef.current ?? '') : -1;
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const index =
+      current === -1 ? 0 : Math.min(Math.max(current + step, 0), selectableIds.length - 1);
+    const id = selectableIds[index];
+
+    extendTo(id);
+    (globalThis as any).document
+      ?.getElementById(`row-${id}`)
+      ?.scrollIntoView({ block: 'nearest' });
+  };
+
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'web') return;
+      const track = (e: any) => { shiftRef.current = e.shiftKey; };
+      const onKeyDown = (e: any) => { track(e); keyHandlerRef.current(e); };
+      const reset = () => { shiftRef.current = false; };
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', track);
+      window.addEventListener('mousedown', track, true);
+      window.addEventListener('blur', reset);
+      return () => {
+        reset();
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', track);
+        window.removeEventListener('mousedown', track, true);
+        window.removeEventListener('blur', reset);
+      };
+    }, [])
+  );
+
   const handleDeleteSelected = () => {
     if (!isAdmin || !currentStaff || selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
@@ -646,7 +833,7 @@ export default function InvoiceListScreen() {
         )}
 
         {/* Active date filter pill (tap X to go back to today only) */}
-        {view === 'invoices' && hasRange && (
+        {/* {view === 'invoices' && hasRange && (
           <View style={styles.activeFilterRow}>
             <View style={styles.activeFilterPill}>
               <Text style={styles.activeFilterText}>
@@ -657,12 +844,12 @@ export default function InvoiceListScreen() {
               </Pressable>
             </View>
           </View>
-        )}
+        )} */}
 
-        {/* Held Bills (invoices tab, needs New Invoice access) + Delete (admin, all tabs) */}
-        {((view === 'invoices' && canNew) || (isAdmin && !selectMode)) && (
+        {/* Top row: Held Bills + Delete, or Cancel + Delete while selecting */}
+        {((view === 'invoices' && canNew) || isAdmin) && (
           <View style={styles.heldBtnRow}>
-            {view === 'invoices' && canNew && (
+            {view === 'invoices' && canNew && !selectMode && (
               <Pressable
                 style={styles.heldBtn}
                 onPress={() => {
@@ -686,40 +873,42 @@ export default function InvoiceListScreen() {
                 <Text style={styles.deleteModeText}>Delete</Text>
               </Pressable>
             )}
+
+            {isAdmin && selectMode && (
+              <View style={styles.selectActions}>
+                <Pressable style={styles.cancelBtn} onPress={exitSelectMode} disabled={bulkDeleting}>
+                  <X size={16} color="#DC2626" />
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </Pressable>
+
+                <Pressable
+                  style={[styles.confirmDeleteBtn, selectedIds.size === 0 && { opacity: 0.4 }]}
+                  onPress={handleDeleteSelected}
+                  disabled={selectedIds.size === 0 || bulkDeleting}
+                >
+                  {bulkDeleting ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Trash2 size={16} color="#FFFFFF" />
+                      <Text style={styles.confirmDeleteText}>Delete</Text>
+                    </>
+                  )}
+                </Pressable>
+              </View>
+            )}
           </View>
         )}
 
-        {/* Selection bar (admin, in delete mode) */}
+        {/* Select All card (same style as Products) */}
         {isAdmin && selectMode && (
-          <View style={styles.selectBar}>
-            <Pressable style={styles.selectAllBtn} onPress={toggleSelectAll}>
-              <View style={[styles.checkbox, allSelected && styles.checkboxOn]}>
-                {allSelected && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
-              </View>
-              <Text style={styles.selectAllText}>Select All</Text>
-            </Pressable>
-
-            <View style={{ flex: 1 }} />
-
-            <Pressable style={styles.cancelBtn} onPress={exitSelectMode} disabled={bulkDeleting}>
-              <Text style={styles.cancelBtnText}>Cancel</Text>
-            </Pressable>
-
-            <Pressable
-              style={[styles.confirmDeleteBtn, selectedIds.size === 0 && { opacity: 0.4 }]}
-              onPress={handleDeleteSelected}
-              disabled={selectedIds.size === 0 || bulkDeleting}
-            >
-              {bulkDeleting ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <>
-                  <Trash2 size={15} color="#FFFFFF" />
-                  <Text style={styles.confirmDeleteText}>Delete ({selectedIds.size})</Text>
-                </>
-              )}
-            </Pressable>
-          </View>
+          <Pressable style={styles.selectBar} onPress={toggleSelectAll}>
+            <View style={[styles.radio, allSelected && styles.radioOn]}>
+              {allSelected && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
+            </View>
+            <Text style={styles.selectAllText}>Select All ({selectableIds.length})</Text>
+            <Text style={styles.selectCount}>{selectedIds.size} selected</Text>
+          </Pressable>
         )}
 
         {/* Held Bills list */}
@@ -891,98 +1080,17 @@ export default function InvoiceListScreen() {
               keyExtractor={(item) => item.id}
               contentContainerStyle={styles.listContent}
               showsVerticalScrollIndicator={false}
-              ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-              renderItem={({ item }) => {
-                const badgeTheme = getBadgeColors(item.invoice_number || item.id);
-                const isWalkIn = item.customer_name?.toLowerCase().includes('walk-in');
-                const statusTheme = getStatusBadgeStyle(item.payment_status);
-                const isSelected = selectedIds.has(item.id);
+              ItemSeparatorComponent={Separator}
+              renderItem={({ item }) => (
+                <InvoiceRow
+                  item={item}
+                  selectMode={selectMode}
+                  isSelected={selectedIds.has(item.id)}
+                  onPress={onRowPress}
+                  onLongPress={onRowLongPress}
+                />
+              )}
 
-                return (
-                  <Pressable
-                    style={[
-                      styles.invoiceCard,
-                      selectMode && isSelected && styles.invoiceCardSelected,
-                    ]}
-                    onPress={() =>
-                      selectMode ? toggleSelect(item.id) : router.push(`/invoices/${item.id}`)
-                    }
-                  >
-                    {/* Checkbox (select mode only) */}
-                    {selectMode && (
-                      <View
-                        style={[
-                          styles.checkbox,
-                          { marginRight: 12 },
-                          isSelected && styles.checkboxOn,
-                        ]}
-                      >
-                        {isSelected && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
-                      </View>
-                    )}
-
-                    {/* Left Badge Icon */}
-                    <View style={[styles.iconBox, { backgroundColor: badgeTheme.bg }]}>
-                      {isWalkIn ? (
-                        <Footprints size={16} color={badgeTheme.icon} />
-                      ) : (
-                        <FileText size={16} color={badgeTheme.icon} />
-                      )}
-                    </View>
-
-                    {/* Middle Information */}
-                    <View style={styles.infoCol}>
-                      <View style={styles.numberRow}>
-                        <Text style={[styles.invoiceNumber, { flexShrink: 1 }]} numberOfLines={1}>
-                          {item.invoice_number}
-                        </Text>
-
-                        {/* "EDITED" label: list screen only, never printed on the bill */}
-                        {item.is_edited && (
-                          <View style={styles.editedBadge}>
-                            <Text style={styles.editedBadgeText}>EDITED</Text>
-                          </View>
-                        )}
-                      </View>
-
-                      {/* Date Metadata */}
-                      <View style={styles.metaRowInline}>
-                        <View style={styles.metaItem}>
-                          <CalendarDays size={13} color="#94A3B8" />
-                          <Text style={styles.metaText}>
-                            {formatInvoiceDate(item.invoice_date)}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    {/* Right: Amount & Payment Status Pill */}
-                    <View style={styles.rightCol}>
-                      <Text style={styles.amountText}>{money(item.grand_total)}</Text>
-                      <View
-                        style={[
-                          styles.statusPill,
-                          {
-                            backgroundColor: statusTheme.bg,
-                            borderColor: statusTheme.border,
-                          },
-                        ]}
-                      >
-                        {item.payment_status?.toLowerCase() === 'paid' && (
-                          <Check size={11} color={statusTheme.text} strokeWidth={3} />
-                        )}
-                        <Text style={[styles.statusText, { color: statusTheme.text }]}>
-                          {item.payment_status}
-                        </Text>
-                      </View>
-                    </View>
-
-                    {!selectMode && (
-                      <ChevronRight size={18} color="#94A3B8" style={styles.chevron} />
-                    )}
-                  </Pressable>
-                );
-              }}
               ListFooterComponent={
                 invoices.length > 0 ? (
                   <View style={styles.paginationContainer}>
@@ -1061,10 +1169,16 @@ export default function InvoiceListScreen() {
 
                 return (
                   <Pressable
-                    style={[styles.invoiceCard, selectMode && isSelected && styles.invoiceCardSelected]}
-                    onPress={() =>
-                      selectMode ? toggleSelect(item.id) : router.push(`/invoices/repair?id=${item.id}`)
+                    nativeID={`row-${item.id}`}
+                    style={[
+                      styles.invoiceCard,
+                      selectMode && isSelected && styles.invoiceCardSelected,
+                      Platform.OS === 'web' && ({ userSelect: 'none' } as any),
+                    ]}
+                    onPress={(e) =>
+                      handleRowPress(item.id, () => router.push(`/invoices/repair?id=${item.id}`), e)
                     }
+                    onLongPress={() => handleRowLongPress(item.id)}
                   >
                     {/* Checkbox (select mode only) */}
                     {selectMode && (
@@ -1154,10 +1268,16 @@ export default function InvoiceListScreen() {
 
                 return (
                   <Pressable
-                    style={[styles.invoiceCard, selectMode && isSelected && styles.invoiceCardSelected]}
-                    onPress={() =>
-                      selectMode ? toggleSelect(item.id) : router.push(`/invoices/purchase?id=${item.id}`)
+                    nativeID={`row-${item.id}`}
+                    style={[
+                      styles.invoiceCard,
+                      selectMode && isSelected && styles.invoiceCardSelected,
+                      Platform.OS === 'web' && ({ userSelect: 'none' } as any),
+                    ]}
+                    onPress={(e) =>
+                      handleRowPress(item.id, () => router.push(`/invoices/purchase?id=${item.id}`), e)
                     }
+                    onLongPress={() => handleRowLongPress(item.id)}
                   >
                     {selectMode && (
                       <View
@@ -1362,6 +1482,7 @@ const styles = StyleSheet.create({
 
   // Delete mode (admin)
   deleteModeBtn: {
+    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1376,12 +1497,19 @@ const styles = StyleSheet.create({
   selectBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: spacing.lg,
+    gap: 10,
+    marginHorizontal: spacing.lg,
     marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
-  selectAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  selectAllText: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  selectAllBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  selectCount: { fontSize: 13, fontWeight: '600', color: '#64748B' },
+  selectAllText: { flex: 1, fontSize: 14, fontWeight: '700', color: '#0F172A' },
   checkbox: {
     width: 22,
     height: 22,
@@ -1392,26 +1520,42 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  checkboxOn: { backgroundColor: '#C5221F', borderColor: '#C5221F' },
-  cancelBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
+  radio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  cancelBtnText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
+  radioOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  checkboxOn: { backgroundColor: '#C5221F', borderColor: '#C5221F' },
+  selectActions: { marginLeft: 'auto', flexDirection: 'row', gap: 10 },
+  cancelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  cancelText: { color: '#DC2626', fontWeight: '700', fontSize: 14 },
   confirmDeleteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    gap: 8,
+    minWidth: 96,
+    backgroundColor: '#C5221F',
+    borderRadius: 20,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: '#C5221F',
   },
-  confirmDeleteText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  confirmDeleteText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
 
   modalBackdrop: {
     flex: 1,

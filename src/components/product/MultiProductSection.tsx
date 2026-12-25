@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, Platform, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, Pressable, ScrollView, Platform, StyleSheet } from 'react-native';
 import { Plus, X } from 'lucide-react-native';
 import { colors, spacing } from '../../theme';
 import { CollapsibleCard } from '../ui/CollapsibleCard';
 import { MultiSelectField } from '../ui/MultiSelectField';
+import { supabase } from '../../lib/supabaseClient';
 
 export type MultiRow = {
   key: string; name: string; brand: string; hsn: string; huid: string;
@@ -12,8 +13,18 @@ export type MultiRow = {
   va: number; making: number;
 };
 
+export type PieceRate = { id: string; name: string; label: string; amount: number };
+export type PieceRow = { key: string; name: string; rateName: string; amount: number; qty: number };
+type PieceProps = {
+  rates: PieceRate[];
+  rows: PieceRow[];
+  onChange: (rows: PieceRow[]) => void;
+  disabled?: boolean;
+};
+
 const DEFAULT_VA = 13;
 const MAKING_PER_GRAM = 100;
+const MAX_QTY = 100;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 const FIELDS = [
@@ -34,19 +45,17 @@ type Vals = Record<FK, string>;
 // Dropdown options for the "Common for all products" selector.
 const FIELD_OPTIONS = FIELDS.map((f) => ({ id: f.key as string, label: f.label }));
 
-// Grid layout. Up to FIT_COLS columns always fit the screen. With more columns,
-// mobile / tablet scroll sideways (fixed widths) and web squeezes them to fit.
+// Up to FIT_COLS columns fit the screen. With more, mobile / tablet scroll
+// sideways (fixed widths) and web squeezes them to fit.
 const FIT_COLS = 5;
 const COL_W = { idx: 24, name: 120, weight: 84, dyn: 84, del: 28 };
 const COL_GAP = 6;
 
-// Short column headings for the grid.
 const SHORT: Record<FK, string> = {
   name: 'Name', brand: 'Brand', hsn: 'HSN', va: 'VA %', making: 'Making',
   stone: 'Stone', other: 'Other', huid: 'HUID', size: 'Size', design: 'Design',
 };
 
-// Text shown in a grid cell for a given field.
 const cellText = (r: MultiRow, k: FK): string => {
   switch (k) {
     case 'va': return r.va ? `${r.va}%` : '—';
@@ -67,17 +76,17 @@ type Props = {
   onChange: (rows: MultiRow[]) => void;
   is916: boolean;
   onError: (msg: string) => void;
+  piece?: PieceProps; // pass this for PR purities
 };
 
-export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
+export function MultiProductSection({ rows, onChange, is916, onError, piece }: Props) {
   const [common, setCommon] = useState<Record<FK, boolean>>(
     () => Object.fromEntries(FIELDS.map((f) => [f.key, f.common])) as Record<FK, boolean>
   );
-  const [shared, setShared] = useState<Vals>(blank());   // values for common fields
-  const [draft, setDraft] = useState<Vals>(blank());     // values for per-product fields
+  const [shared, setShared] = useState<Vals>(blank()); // common fields
+  const [draft, setDraft] = useState<Vals>(blank());   // per-product fields
   const [gross, setGross] = useState('');
 
-  // Refs for the "New product" inputs, so Tab / Enter can move focus.
   const inputRefs = useRef<Record<string, TextInput | null>>({});
   const setRef = (id: string) => (el: TextInput | null) => {
     inputRefs.current[id] = el;
@@ -97,7 +106,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
   const otherNum = parseFloat(get('other')) || 0;
   const net = Math.max(grossNum - stoneNum - otherNum, 0);
 
-  // 91.6 default for VA %
   useEffect(() => {
     if (vaEdited.current) return;
     const va = is916 ? String(DEFAULT_VA) : '';
@@ -105,14 +113,12 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     setDraft((p) => ({ ...p, va }));
   }, [is916]);
 
-  // 91.6 default for making charge (per-product mode only)
   useEffect(() => {
     if (common.making || makingEdited.current) return;
     const mc = is916 && net > 0 ? String(round2(net * MAKING_PER_GRAM)) : '';
     setDraft((p) => (p.making === mc ? p : { ...p, making: mc }));
   }, [is916, net, common.making]);
 
-  // Dropdown selection -> common flags.
   const commonIds = FIELDS.filter((f) => common[f.key]).map((f) => f.key as string);
 
   function onCommonChange(ids: string[]) {
@@ -127,7 +133,7 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     if (grossNum <= 0) return onError('Enter gross weight');
     if (stoneNum + otherNum > grossNum) return onError('Stone + other weight is more than gross weight');
 
-    const row: MultiRow = {
+    onChange([...rows, {
       key: `r${Date.now()}${rows.length}`,
       name,
       brand: get('brand').trim(),
@@ -138,29 +144,23 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
       gross: grossNum, stone: stoneNum, other: otherNum, net,
       va: parseFloat(get('va')) || 0,
       making: parseFloat(get('making')) || 0,
-    };
-    onChange([...rows, row]);
+    }]);
 
-    // Clear the per-product fields. A per-product VA goes back to its default
-    // (13 for 91.6, else empty) so the next product starts fresh. A common VA
-    // is left alone because it is meant to stay the same.
     const defaultVa = is916 ? String(DEFAULT_VA) : '';
     setDraft({ ...blank(), va: common.va ? draft.va : defaultVa });
     if (!common.va) vaEdited.current = false;
     setGross('');
     makingEdited.current = false;
-
-    // Back to gross weight, ready for the next product.
-    // (small delay so the cleared value is rendered before focusing)
     setTimeout(() => inputRefs.current.gross?.focus(), 50);
   }
+
+  // PR purity: show the quantity form. Keep this below all hooks.
+  if (piece) return <PieceEntry {...piece} onError={onError} />;
 
   const commonFields = FIELDS.filter((f) => common[f.key]);
   const perFields = FIELDS.filter((f) => !common[f.key]);
   const totalNet = rows.reduce((s, r) => s + r.net, 0);
 
-  // Grid: #, Name, Weight are fixed. Then one column per per-product
-  // (non-common) field. Name is already fixed, so it is skipped.
   const dynamicFields = FIELDS.filter((f) => !common[f.key] && f.key !== 'name');
   const totalCols = 3 + dynamicFields.length;
   const scrollGrid = Platform.OS !== 'web' && totalCols > FIT_COLS;
@@ -169,8 +169,7 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     COL_W.idx + COL_W.name + COL_W.weight + dynamicFields.length * COL_W.dyn + COL_W.del +
     COL_GAP * (totalCols + 1);
 
-  // Keyboard order for the "New product" card:
-  //   gross -> each per-product field (in order) -> Enter on the last one adds the row.
+  // Keyboard order: gross -> per-product fields -> Enter on the last adds the row.
   const order: string[] = ['gross', ...perFields.map((f) => f.key)];
 
   function focusNextOrAdd(id: string) {
@@ -179,8 +178,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     else addRow();
   }
 
-  // chained = true for inputs inside the "New product" card (Tab/Enter flow).
-  // Inputs inside the "Common" card just behave like normal fields.
   const renderInput = (f: (typeof FIELDS)[number], chained = false) => {
     const isLast = order[order.length - 1] === f.key;
     return (
@@ -196,10 +193,10 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
           onChangeText={(v) => set(f.key, v)}
           {...(chained
             ? {
-                returnKeyType: isLast ? 'done' : 'next',
-                blurOnSubmit: false,
-                onSubmitEditing: () => focusNextOrAdd(f.key),
-              }
+              returnKeyType: isLast ? 'done' : 'next',
+              blurOnSubmit: false,
+              onSubmitEditing: () => focusNextOrAdd(f.key),
+            }
             : {})}
         />
       </View>
@@ -247,7 +244,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
 
   return (
     <>
-      {/* Which fields are common (collapsible, dropdown multi-select) */}
       <CollapsibleCard
         title="Common for all products"
         hint="Select the fields that are the same for every product."
@@ -264,7 +260,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
         )}
       </CollapsibleCard>
 
-      {/* New product entry */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>New product</Text>
         <View style={[styles.field, { marginTop: spacing.sm }]}>
@@ -293,7 +288,6 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
         </TouchableOpacity>
       </View>
 
-      {/* Grid */}
       <View style={styles.card}>
         <View style={styles.gridTitleRow}>
           <Text style={styles.cardTitle}>Products to save ({rows.length})</Text>
@@ -312,6 +306,113 @@ export function MultiProductSection({ rows, onChange, is916, onError }: Props) {
     </>
   );
 }
+
+// ---------- Piece rate (Silver-PR / Gold-PR) entry ----------
+function PieceEntry({ rates, rows, onChange, disabled, onError }: PieceProps & { onError: (m: string) => void }) {
+  const [rateId, setRateId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [amount, setAmount] = useState('');
+  const [qty, setQty] = useState('1');
+
+  useEffect(() => { setRateId(null); setAmount(''); }, [rates]);
+
+  function addItem() {
+    const rate = rates.find((r) => r.id === rateId);
+    const price = parseFloat(amount);
+    const count = Number(qty);
+    if (!rate) return onError('Select a piece rate');
+    if (!name.trim()) return onError('Enter the item name');
+    if (!(price > 0)) return onError('Enter the amount per piece');
+    if (!Number.isInteger(count) || count < 1 || count > MAX_QTY) {
+      return onError(`Quantity must be a whole number from 1 to ${MAX_QTY}`);
+    }
+    onChange([...rows, { key: `p${Date.now()}`, name: name.trim(), rateName: rate.name, amount: price, qty: count }]);
+    setName('');
+    setQty('1');
+  }
+
+  const input = (label: string, value: string, set: (v: string) => void, keyboard: 'default' | 'decimal-pad' | 'number-pad') => (
+    <View style={styles.field}>
+      <Text style={styles.label}>{label}</Text>
+      <TextInput style={styles.input} value={value} onChangeText={set} keyboardType={keyboard} editable={!disabled} />
+    </View>
+  );
+
+  return (
+    <>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Piece rate items</Text>
+        {/* {rates.length === 0 && <Text style={styles.empty}>No piece rates for this purity.</Text>} */}
+        <View style={[styles.field, { marginTop: spacing.sm }]}>
+          <Text style={styles.label}>Rate *</Text>
+          {rates.length === 0 ? (
+            <Text style={styles.empty}>No piece rates for this purity. Add them in Settings {'>'} Piece Rates.</Text>
+          ) : (
+            <View style={[styles.radioWrap, disabled && { opacity: 0.5 }]}>
+              {rates.map((r) => {
+                const on = r.id === rateId;
+                return (
+                  <Pressable
+                    key={r.id}
+                    style={styles.radioItem}
+                    disabled={disabled}
+                    hitSlop={6}
+                    onPress={() => { setRateId(r.id); setAmount(String(r.amount)); }}
+                  >
+                    <View style={[styles.radioOuter, on && styles.radioOuterOn]}>
+                      {on && <View style={styles.radioInner} />}
+                    </View>
+                    <Text style={[styles.radioLabel, on && styles.radioLabelOn]}>{r.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </View>
+        {input('Item name *', name, setName, 'default')}
+        {input('Amount per piece ₹ *', amount, setAmount, 'decimal-pad')}
+        {input('Quantity *', qty, setQty, 'number-pad')}
+        <TouchableOpacity style={styles.addBtn} onPress={addItem} disabled={disabled}>
+          <Plus size={16} color="#fff" />
+          <Text style={styles.addBtnText}>Add item</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Items to save</Text>
+        {rows.length === 0 && <Text style={styles.empty}>Nothing added yet.</Text>}
+        {rows.map((r) => (
+          <View key={r.key} style={styles.gridRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.td}>{r.name}</Text>
+              <Text style={styles.subTd}>{r.rateName}: {r.qty} × ₹{r.amount.toLocaleString('en-IN')}</Text>
+            </View>
+            <Text style={styles.td}>₹{(r.qty * r.amount).toLocaleString('en-IN')}</Text>
+            <TouchableOpacity hitSlop={8} disabled={disabled} onPress={() => onChange(rows.filter((x) => x.key !== r.key))}>
+              <X size={16} color="#DC2626" />
+            </TouchableOpacity>
+          </View>
+        ))}
+      </View>
+    </>
+  );
+}
+
+// One product per piece, so each gets its own code and barcode.
+// One product per piece, all created in a single request.
+export async function savePieceRows(
+  rows: PieceRow[],
+  base: { category_id: string | null; subcategory_id: string | null; metal_id: string; purity_id: string; hsn_code?: string },
+  staffId: string
+) {
+  const { error } = await supabase.rpc('create_piece_products_rpc', {
+    p_staff_id: staffId,
+    p_base: base,
+    p_items: rows.map((r) => ({ name: r.name, rate_name: r.rateName, amount: r.amount, qty: r.qty })),
+  });
+  if (error) throw error;
+}
+
 
 const styles = StyleSheet.create({
   card: {
@@ -350,4 +451,17 @@ const styles = StyleSheet.create({
   subTd: { fontSize: 10, color: colors.textMuted },
   right: { textAlign: 'right' },
   empty: { color: colors.textMuted, fontSize: 12, fontStyle: 'italic', marginTop: spacing.sm },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: spacing.sm },
+  chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 20, paddingVertical: 6, paddingHorizontal: 12 },
+  chipOn: { borderColor: colors.primary, borderWidth: 2 },
+  radioWrap: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 18, rowGap: 8 },
+  radioItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 2 },
+  radioOuter: {
+    width: 15, height: 15, borderRadius: 8, borderWidth: 1.5,
+    borderColor: colors.border, alignItems: 'center', justifyContent: 'center',
+  },
+  radioOuterOn: { borderColor: colors.primary },
+  radioInner: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.primary },
+  radioLabel: { fontSize: 13, color: colors.textMuted, fontWeight: '500' },
+  radioLabelOn: { color: colors.text, fontWeight: '700' },
 });

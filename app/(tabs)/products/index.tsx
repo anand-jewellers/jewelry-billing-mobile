@@ -1,5 +1,5 @@
 // app/(tabs)/products/index.tsx
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -365,20 +365,107 @@ function ProductListScreenInner() {
     });
   }
 
-  function handleRowPress(item: ProductRow) {
+  // Last product clicked: the starting point for Shift + click
+  // anchor = where the range starts, cursor = where it currently ends
+  const anchorIdRef = useRef<string | null>(null);
+  const cursorIdRef = useRef<string | null>(null);
+  const shiftRef = useRef(false);
+
+  function idsBetween(a: string, b: string) {
+    const i = filteredProducts.findIndex((p) => p.id === a);
+    const j = filteredProducts.findIndex((p) => p.id === b);
+    if (i === -1 || j === -1) return [b];
+    return filteredProducts.slice(Math.min(i, j), Math.max(i, j) + 1).map((p) => p.id);
+  }
+
+  // Select anchor..target, replacing the previous Shift range so it can shrink
+  function extendTo(targetId: string) {
+    const anchor = (selectionMode && anchorIdRef.current) || targetId;
+    const oldCursor = selectionMode ? cursorIdRef.current : null;
+    const oldRange = oldCursor ? idsBetween(anchor, oldCursor) : [];
+    const newRange = idsBetween(anchor, targetId);
+
+    anchorIdRef.current = anchor;
+    cursorIdRef.current = targetId;
+    setSelectionMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(selectionMode ? prev : []);
+      oldRange.forEach((id) => next.delete(id));
+      newRange.forEach((id) => next.add(id));
+      return next;
+    });
+  }
+
+  function handleRowPress(item: ProductRow, e?: any) {
+    if (Platform.OS === 'web' && (shiftRef.current || e?.nativeEvent?.shiftKey)) {
+      extendTo(item.id);
+      return;
+    }
+
     if (selectionMode) {
+      anchorIdRef.current = item.id;
+      cursorIdRef.current = item.id;
       toggleSelect(item.id);
     } else {
       router.push(`/products/${item.id}` as never);
     }
   }
 
-  function handleRowLongPress(item: ProductRow) {
-    if (!selectionMode) {
-      setSelectionMode(true);
-      setSelectedIds(new Set([item.id]));
-    }
+    function handleRowLongPress(item: ProductRow) {
+    if (selectionMode) return;
+    anchorIdRef.current = item.id;
+    cursorIdRef.current = item.id;
+    setSelectionMode(true);
+    setSelectedIds(new Set([item.id]));
   }
+  
+  // Kept in a ref so the key listener always sees the latest state
+  const keyHandlerRef = useRef<(e: any) => void>(() => { });
+  keyHandlerRef.current = (e: any) => {
+    if (!e.shiftKey || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (['INPUT', 'TEXTAREA'].includes(e.target?.tagName) || !filteredProducts.length) return;
+    e.preventDefault();
+
+    const current = selectionMode
+      ? filteredProducts.findIndex((p) => p.id === cursorIdRef.current)
+      : -1;
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const index =
+      current === -1
+        ? (currentPage - 1) * PAGE_SIZE // nothing picked yet: first row on this page
+        : Math.min(Math.max(current + step, 0), filteredProducts.length - 1);
+    const target = filteredProducts[index];
+    if (!target) return;
+
+    extendTo(target.id);
+    setCurrentPage(Math.floor(index / PAGE_SIZE) + 1);
+    setTimeout(() => {
+      (globalThis as any).document
+        ?.getElementById(`product-${target.id}`)
+        ?.scrollIntoView({ block: 'nearest' });
+    }, 50);
+  };
+
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'web') return;
+      const track = (e: any) => { shiftRef.current = e.shiftKey; };
+      const onKeyDown = (e: any) => { track(e); keyHandlerRef.current(e); };
+      const reset = () => { shiftRef.current = false; };
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', track);
+      window.addEventListener('mousedown', track, true);
+      window.addEventListener('blur', reset);
+      return () => {
+        reset();
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', track);
+        window.removeEventListener('mousedown', track, true);
+        window.removeEventListener('blur', reset);
+      };
+    }, [])
+  );
 
   async function handleShareSelected() {
     const selected = products.filter((p) => selectedIds.has(p.id));
@@ -460,9 +547,9 @@ function ProductListScreenInner() {
     Alert.alert(
       `Delete ${n} product${n > 1 ? 's' : ''}?`,
       'The selected products will be removed from your stock list.' +
-        (soldCount > 0
-          ? `\n\n${soldCount} sold product${soldCount > 1 ? 's' : ''} will be skipped (linked to invoices).`
-          : ''),
+      (soldCount > 0
+        ? `\n\n${soldCount} sold product${soldCount > 1 ? 's' : ''} will be skipped (linked to invoices).`
+        : ''),
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -622,7 +709,7 @@ function ProductListScreenInner() {
                 <View style={styles.filterWrap}>
                   {categoryOptions.map((name) => {
                     const active = selectedCategory === name;
-                    return ( 
+                    return (
                       <Pressable
                         key={name}
                         style={[styles.chip, active && styles.chipActive]}
@@ -781,12 +868,15 @@ function ProductListScreenInner() {
 
           return (
             <Pressable
+              nativeID={`product-${item.id}`}
               style={[
                 styles.productCard,
                 isSelected && styles.productCardSelected,
                 isSold && styles.productCardSold,
+                // Stops the browser highlighting text on Shift + click
+                Platform.OS === 'web' && ({ userSelect: 'none' } as any),
               ]}
-              onPress={() => handleRowPress(item)}
+              onPress={(e) => handleRowPress(item, e)}
               onLongPress={() => handleRowLongPress(item)}
             >
               {selectionMode && (

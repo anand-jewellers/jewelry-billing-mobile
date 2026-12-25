@@ -4,12 +4,18 @@ import { colors, radius, spacing } from '../../theme';
 interface InputProps extends TextInputProps {
   label?: string;
   error?: string;
+  required?: boolean;
 }
 
-export function Input({ label, error, style, ...rest }: InputProps) {
+export function Input({ label, error, required, style, ...rest }: InputProps) {
   return (
     <View style={{ marginBottom: spacing.md }}>
-      {label && <Text style={styles.label}>{label}</Text>}
+      {label && (
+        <Text style={styles.label}>
+          {label}
+          {required && <Text style={styles.required}> *</Text>}
+        </Text>
+      )}
       <TextInput
         placeholderTextColor={colors.textMuted}
         style={[styles.input, error && styles.inputError, style]}
@@ -44,5 +50,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.error,
     marginTop: 4,
+  },
+  required: {
+    color: colors.error,
+    fontWeight: '700',
   },
 });
